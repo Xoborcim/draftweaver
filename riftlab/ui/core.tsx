@@ -4,6 +4,7 @@ export type Row = Record<string, any>;
 type Bridge = {
   request(method: string, path: string, data?: unknown): Promise<any>;
   selectArchive(): Promise<boolean>; credential(): Promise<boolean>; exportDirectory(): Promise<string | null>;
+  overlayPreview(on: boolean): Promise<boolean>; displays(): Promise<Record<string, any>[]>; overlayStatus(): Promise<Record<string, any>>;
 };
 declare global { interface Window { riftlab: Bridge } }
 

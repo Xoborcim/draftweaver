@@ -19,6 +19,8 @@ After setup, double-click **Launch RiftLab.cmd** inside the `riftlab` folder. Us
 
 Phase 2.5 adds a match explorer with seven-tab match pages, champion and player profiles, a patch-accurate Summoner’s Rift death map and map timeline, official Data Dragon assets cached for offline use, global search (Ctrl K), bookmarks, notes, records, an activity calendar and persistent global filters. [Phase 2.5 details](docs/phase2_5.md)
 
+Phase 3–4 adds an optional live collector for Riot's local Live Client Data API, per-game training milestones, post-game reports reconciled with Match-V5, and a separate transparent overlay window. Everything real-time is off by default behind feature gates. [Live collector and overlay](docs/phase3_4.md)
+
 [Architecture, roadmap, and test strategy](docs/architecture.md) · [Database schema](docs/schema.md)
 
 ## Install on Windows

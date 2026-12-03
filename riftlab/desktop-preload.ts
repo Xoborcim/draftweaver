@@ -5,4 +5,7 @@ contextBridge.exposeInMainWorld("riftlab", {
   credential: () => ipcRenderer.invoke("riftlab:credential"),
   selectArchive: () => ipcRenderer.invoke("riftlab:select-archive"),
   exportDirectory: () => ipcRenderer.invoke("riftlab:export-directory"),
+  overlayPreview: (on: boolean) => ipcRenderer.invoke("riftlab:overlay-preview", on),
+  displays: () => ipcRenderer.invoke("riftlab:displays"),
+  overlayStatus: () => ipcRenderer.invoke("riftlab:overlay-status"),
 });

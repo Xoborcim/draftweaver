@@ -31,6 +31,8 @@ from riftlab.assets import DataDragon
 from riftlab.derived import DerivedCache
 from riftlab.match_detail import PLATFORMS, match_detail, player_key
 from riftlab import profiles, workspace
+from riftlab.live_manager import LiveManager
+from riftlab.live_report import build_report
 
 
 class Cancelled(RuntimeError):
@@ -195,12 +197,18 @@ class MatchNoteRequest(BaseModel):
     delete: bool = False
 
 
+class LiveNoteRequest(BaseModel):
+    body: str
+    t: float | None = None
+
+
 class PreferenceRequest(BaseModel):
     key: str
     value: object = None
 
 
-def create_desktop_app(settings, token, training_path, *, assets=None, state_dir=None, warm=False):
+def create_desktop_app(settings, token, training_path, *, assets=None, state_dir=None, warm=False, live_client_factory=None,
+                       live_read_key=read_key):
     if not token or len(token) < 32:
         raise ValueError("Desktop backend requires a session secret.")
     @asynccontextmanager
@@ -227,7 +235,30 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
 
     job = SyncJob(settings, on_complete=refresh_cache)
 
+    def live_records(role):
+        """Role-specific personal bests from the summary cache, used for live record milestones."""
+        if not settings.database.is_file():
+            return {}
+        try:
+            with closing(connect(settings.database, read_only=True)) as db:
+                with cache.lock:
+                    owner = cache.refresh(Archive(db, settings))
+                    rows = cache.summaries(owner) if owner else []
+        except (sqlite3.Error, OSError, ValueError):
+            return {}
+        eligible = [row for row in rows if row.get("eligible") and row.get("role") == role and row.get("map_id") == 11]
+        best = lambda key, rule=lambda row: True: max((row[key] for row in eligible if row.get(key) is not None and rule(row)),
+                                                      default=None)
+        return {"record_cs_per_minute": best("cs_min", lambda row: (row.get("duration_s") or 0) >= 900),
+                "record_kills": best("kills")} if len(eligible) >= 10 else {}
+
+    live = LiveManager(settings, state_dir, records_provider=live_records, read_key=live_read_key,
+                       on_linked=lambda session, row: Thread(target=refresh_cache, daemon=True).start(),
+                       **({"client_factory": live_client_factory} if live_client_factory else {}))
+    app.state.live = live
+
     def close_state():
+        live.close()
         with cache.lock:
             cache.close()
         with work_lock:
@@ -534,6 +565,59 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
     def workspace_preference(body: PreferenceRequest):
         with work_lock:
             return workspace.set_preference(work, body.key, body.value)
+
+    # Live client, overlay and post-game reports -------------------------------------------------------------
+    @app.get("/live/state")
+    def live_state():
+        return live.state()
+
+    @app.get("/live/overlay")
+    def live_overlay():
+        return live.overlay()
+
+    @app.post("/live/settings")
+    def live_settings(body: dict):
+        return live.update_settings(body)
+
+    @app.get("/live/diagnostics")
+    def live_diagnostics():
+        return live.diagnostics()
+
+    @app.post("/live/diagnostics/export")
+    def live_diagnostics_export(body: ExportRequest):
+        return live.export_diagnostics(body.directory)
+
+    @app.get("/live/sessions")
+    def live_sessions():
+        return [{key: row[key] for key in ("id", "state", "reason", "champion", "champion_display", "role", "game_mode",
+                                           "practice", "result", "start_wall_ms", "end_game_time", "match_id", "created_ms")}
+                for row in live.store.sessions(limit=100)]
+
+    @app.get("/live/sessions/{session_id}")
+    def live_session(session_id: str):
+        summaries, training = None, None
+        if settings.database.is_file():
+            with read_archive() as archive:
+                try:
+                    _, summaries = owner_summaries(archive)
+                except HTTPException:
+                    summaries = None
+                training = training_for(archive)
+        report = build_report(live.store, session_id, summaries=summaries, training=training)
+        if report is None:
+            raise HTTPException(404, "Unknown live session.")
+        return report
+
+    @app.post("/live/sessions/{session_id}/reconcile")
+    def live_reconcile(session_id: str):
+        session = live.reconcile_now(session_id)
+        return {"state": session["state"], "reason": session["reason"], "match_id": session["match_id"]}
+
+    @app.post("/live/sessions/{session_id}/notes")
+    def live_note(session_id: str, body: LiveNoteRequest):
+        if live.store.session(session_id) is None:
+            raise HTTPException(404, "Unknown live session.")
+        return live.store.add_note(session_id, body.body, body.t)
 
     # Data Dragon assets ------------------------------------------------------------------------------------------
     @app.get("/assets/meta")

@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, screen } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { anchorFromBounds, overlayBounds as placeOverlay } from "./overlay-geometry";
 
 const project = process.env.RIFTLAB_PROJECT || resolve(__dirname, "..", "..");
 const python = join(project, ".venv", "Scripts", "python.exe");
@@ -30,6 +31,9 @@ async function assetResponse(url: string) {
     return new Response(null, { status: 404 });
   }
 }
+
+// Test-only: isolate settings, live sessions and caches from the real profile.
+if (process.env.RIFTLAB_USER_DATA) app.setPath("userData", process.env.RIFTLAB_USER_DATA);
 
 const preferencePath = () => join(app.getPath("userData"), "archive-path.txt");
 const stripKey = () => {
@@ -77,7 +81,7 @@ function trusted(event: Electron.IpcMainInvokeEvent) {
 async function request(method: string, path: string, data?: unknown) {
   if (!session) throw new Error("The local backend is unavailable.");
   if (!["GET", "POST"].includes(method) || typeof path !== "string" || path.includes("\\") || path.includes("..")
-      || !/^\/(?:health|settings|coverage|analytics|history|duo|team|sync|training|exports|matches|champions|players|search|activity|records|sessions|workspace|assets|derived)(?:[/?].*)?$/.test(path)) {
+      || !/^\/(?:health|settings|coverage|analytics|history|duo|team|sync|training|exports|matches|champions|players|search|activity|records|sessions|workspace|assets|derived|live)(?:[/?].*)?$/.test(path)) {
     throw new Error("Invalid local request.");
   }
   const response = await fetch("http://127.0.0.1:" + session.port + path, {
@@ -119,6 +123,117 @@ ipcMain.handle("riftlab:select-archive", async event => {
   return true;
 });
 
+
+/* ------------------------------------------------------------------------------------------ live overlay
+ * A separate transparent, always-on-top window. It is never attached to or injected into the game; Windows
+ * borderless-windowed mode is the supported configuration. Content comes from /live/overlay, which applies the
+ * compliance gates. Position is stored as a display ID plus a relative position inside that display's work area,
+ * in device-independent pixels, so it survives DPI changes and monitor rearrangement. */
+let overlay: BrowserWindow | undefined;
+let overlayPreview = false, overlayUserHidden = false, overlayHotkey = "", overlayHotkeyOk = false;
+let overlayConfigKey = "", overlayIgnoresMouse = false, overlayTimer: NodeJS.Timeout | undefined, overlayMoveTimer: NodeJS.Timeout | undefined;
+let overlayContent = { width: 200, height: 80 }, overlayApplying = false, overlayLastPayload: any;
+
+function overlayBounds(config: any) {
+  const displays = screen.getAllDisplays();
+  return placeOverlay(displays, screen.getPrimaryDisplay(), overlayContent, config.scale ?? 1, config.anchor);
+}
+
+function ensureOverlay() {
+  if (overlay && !overlay.isDestroyed()) return overlay;
+  overlay = new BrowserWindow({
+    width: 220, height: 90, transparent: true, frame: false, resizable: false, skipTaskbar: true, focusable: false,
+    alwaysOnTop: true, hasShadow: false, show: false, backgroundColor: "#00000000", title: "RiftLab overlay",
+    webPreferences: { preload: join(__dirname, "overlay-preload.cjs"), contextIsolation: true, sandbox: true,
+      nodeIntegration: false, backgroundThrottling: false },
+  });
+  overlay.setAlwaysOnTop(true, "screen-saver");
+  overlay.setVisibleOnAllWorkspaces(true);
+  overlay.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  overlay.webContents.on("will-navigate", event => event.preventDefault());
+  overlay.on("moved", () => {
+    if (overlayApplying || !overlay || !overlayLastPayload?.overlay || overlayLastPayload.overlay.locked) return;
+    clearTimeout(overlayMoveTimer);
+    overlayMoveTimer = setTimeout(() => saveOverlayAnchor(), 400);
+  });
+  overlay.on("closed", () => { overlay = undefined; overlayConfigKey = ""; });
+  overlay.loadFile(join(__dirname, "overlay.html"));
+  return overlay;
+}
+
+async function saveOverlayAnchor() {
+  if (!overlay) return;
+  const bounds = overlay.getBounds();
+  const anchor = anchorFromBounds(screen.getDisplayMatching(bounds), bounds);
+  try { await request("POST", "/live/settings", { overlay: { anchor } }); } catch { /* keep the window where it is */ }
+}
+
+function applyOverlay(config: any) {
+  const window = ensureOverlay();
+  const key = JSON.stringify([config, overlayContent]);
+  if (key === overlayConfigKey) return;
+  overlayConfigKey = key;
+  overlayApplying = true;
+  window.webContents.setZoomFactor(config.scale ?? 1);
+  window.setOpacity(config.opacity ?? 0.9);
+  overlayIgnoresMouse = Boolean(config.locked && config.click_through);
+  window.setIgnoreMouseEvents(overlayIgnoresMouse, { forward: true });
+  window.setFocusable(!config.locked);
+  window.setBounds(overlayBounds(config));
+  overlayApplying = false;
+  if (config.hotkey !== overlayHotkey) {
+    if (overlayHotkey) globalShortcut.unregister(overlayHotkey);
+    overlayHotkey = config.hotkey;
+    try { overlayHotkeyOk = globalShortcut.register(overlayHotkey, () => { overlayUserHidden = !overlayUserHidden; pollOverlay(); }); }
+    catch { overlayHotkeyOk = false; }
+  }
+}
+
+async function pollOverlay() {
+  clearTimeout(overlayTimer);
+  let delay = 4000;
+  try {
+    const payload = await request("GET", "/live/overlay");
+    overlayLastPayload = payload;
+    const config = payload.overlay;
+    if (!config.enabled && !overlayPreview) {
+      if (overlay && !overlay.isDestroyed()) overlay.destroy();
+      if (overlayHotkey) { globalShortcut.unregister(overlayHotkey); overlayHotkey = ""; }
+    } else {
+      applyOverlay(config);
+      const visible = overlayPreview || (!overlayUserHidden && (payload.visible || !config.auto_hide));
+      overlay!.webContents.send("overlay:state", { payload, preview: overlayPreview, locked: config.locked });
+      if (visible && !overlay!.isVisible()) overlay!.showInactive();
+      if (!visible && overlay!.isVisible()) overlay!.hide();
+      delay = visible ? 1000 : 4000;
+    }
+  } catch { delay = 5000; }
+  overlayTimer = setTimeout(pollOverlay, delay);
+}
+
+ipcMain.on("overlay:size", (event, width: number, height: number) => {
+  if (!overlay || event.sender !== overlay.webContents || !Number.isFinite(width) || !Number.isFinite(height)) return;
+  const next = { width: Math.min(600, Math.max(60, Math.round(width))), height: Math.min(600, Math.max(24, Math.round(height))) };
+  if (next.width !== overlayContent.width || next.height !== overlayContent.height) {
+    overlayContent = next;
+    if (overlayLastPayload?.overlay) applyOverlay(overlayLastPayload.overlay);
+  }
+});
+ipcMain.handle("riftlab:overlay-preview", (event, on: boolean) => { trusted(event); overlayPreview = Boolean(on); pollOverlay(); return overlayPreview; });
+ipcMain.handle("riftlab:displays", event => {
+  trusted(event);
+  const primary = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((d, index) => ({ id: d.id, label: d.label || "Display " + (index + 1), primary: d.id === primary,
+    scaleFactor: d.scaleFactor, bounds: d.bounds, workArea: d.workArea }));
+});
+ipcMain.handle("riftlab:overlay-status", event => {
+  trusted(event);
+  const exists = Boolean(overlay && !overlay.isDestroyed());
+  return { exists, visible: exists && overlay!.isVisible(), bounds: exists ? overlay!.getBounds() : null, clickThrough: overlayIgnoresMouse,
+    alwaysOnTop: exists && overlay!.isAlwaysOnTop(), focusable: exists && overlay!.isFocusable(), preview: overlayPreview,
+    userHidden: overlayUserHidden, hotkey: overlayHotkey, hotkeyRegistered: overlayHotkeyOk };
+});
+
 app.whenReady().then(async () => {
   try {
     protocol.handle("rlasset", request => assetResponse(request.url));
@@ -129,8 +244,10 @@ app.whenReady().then(async () => {
       webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     main.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    main.on("closed", () => app.quit());
     main.webContents.on("will-navigate", event => event.preventDefault());
     await main.loadFile(join(__dirname, "index.html"));
+    pollOverlay();
     if (process.env.RIFTLAB_SMOKE_DIR) await smoke(main, process.env.RIFTLAB_SMOKE_DIR);
   } catch (error) {
     dialog.showErrorBox("Unable to open RiftLab", error instanceof Error ? error.message : "Could not start RiftLab.");
@@ -160,9 +277,65 @@ async function smoke(window: BrowserWindow, directory: string) {
     writeFileSync(join(directory, name + ".png"), image.toPNG());
     report.push({ route, ...state });
   }
-  writeFileSync(join(directory, "smoke.json"), JSON.stringify({ errors, report }, null, 2));
+  let live: Record<string, unknown> | undefined;
+  if (process.env.RIFTLAB_SMOKE_LIVE) live = await smokeLive(window, directory, wait);
+  writeFileSync(join(directory, "smoke.json"), JSON.stringify({ errors, report, live }, null, 2));
   app.quit();
 }
 
+/** Test-only live run against the simulator: enables gates in the isolated profile, captures the overlay window. */
+async function smokeLive(window: BrowserWindow, directory: string, wait: (ms: number) => Promise<unknown>) {
+  const result: Record<string, unknown> = {};
+  const primary = screen.getPrimaryDisplay();
+  const metrics = () => app.getAppMetrics().map(m => ({ type: m.type, cpu: m.cpu.percentCPUUsage, memoryMB: Math.round(m.memory.workingSetSize / 1024) }));
+  await request("POST", "/live/settings", { collector_enabled: false });
+  await wait(4000); app.getAppMetrics(); await wait(10000);
+  result.idleMetrics = metrics();
+  await request("POST", "/live/settings", { collector_enabled: true, post_game_only: false, realtime_overlay: true, realtime_milestones: true,
+    overlay: { enabled: true, layout: "training", locked: true, click_through: true, anchor: { display: primary.id, x: 0.985, y: 0.08 } } });
+  for (let i = 0; i < 30; i++) { const s = await request("GET", "/live/state"); if (s.session?.state === "active") break; await wait(1000); }
+  await window.webContents.executeJavaScript(`location.hash = "#/live"; void 0`);
+  await wait(6000);
+  result.state = await request("GET", "/live/state");
+  result.overlayPayload = await request("GET", "/live/overlay");
+  result.status = { exists: Boolean(overlay), visible: overlay?.isVisible(), bounds: overlay?.getBounds(), clickThrough: overlayIgnoresMouse,
+    alwaysOnTop: overlay?.isAlwaysOnTop(), focusable: overlay?.isFocusable(), hotkey: overlayHotkey, hotkeyRegistered: overlayHotkeyOk,
+    display: { id: primary.id, workArea: primary.workArea, scaleFactor: primary.scaleFactor }, displays: screen.getAllDisplays().length };
+  if (overlay) writeFileSync(join(directory, "overlay-training.png"), (await overlay.webContents.capturePage()).toPNG());
+  writeFileSync(join(directory, "live-status.png"), (await window.webContents.capturePage()).toPNG());
+  await window.webContents.executeJavaScript(`location.hash = "#/live?tab=diagnostics"; void 0`);
+  await wait(4500);
+  writeFileSync(join(directory, "live-diagnostics.png"), (await window.webContents.capturePage()).toPNG());
+  result.diagnostics = await request("GET", "/live/diagnostics");
+  app.getAppMetrics(); await wait(15000);
+  result.activeMetrics = metrics();
+  result.activeLive = (await request("GET", "/live/state")).metrics;
+  for (const layout of ["minimal", "expanded", "milestones"]) {
+    await request("POST", "/live/settings", { overlay: { layout } });
+    await wait(2500);
+    if (overlay) writeFileSync(join(directory, `overlay-${layout}.png`), (await overlay.webContents.capturePage()).toPNG());
+  }
+  await request("POST", "/live/settings", { overlay: { layout: "training", locked: false, anchor: { display: primary.id, x: 0.02, y: 0.5 } } });
+  await wait(2500);
+  result.unlocked = { clickThrough: overlayIgnoresMouse, focusable: overlay?.isFocusable(), bounds: overlay?.getBounds() };
+  if (overlay) { overlay.setPosition(primary.workArea.x + 300, primary.workArea.y + 200); overlay.emit("moved"); }
+  await wait(1500);
+  result.savedAnchorAfterMove = (await request("GET", "/live/state")).settings.overlay.anchor;
+  await request("POST", "/live/settings", { overlay: { locked: true } });
+  for (let i = 0; i < 120; i++) { const s = await request("GET", "/live/state"); if (!s.session) break; await wait(1000); }
+  await wait(2500);
+  result.afterGame = { visible: overlay?.isVisible(), sessions: await request("GET", "/live/sessions") };
+  const sessions = result.afterGame as any;
+  if (sessions.sessions[0]) {
+    await window.webContents.executeJavaScript(`location.hash = "#/live/session/${sessions.sessions[0].id}"; void 0`);
+    await wait(5000);
+    writeFileSync(join(directory, "post-game-report.png"), (await window.webContents.capturePage()).toPNG());
+  }
+  await window.webContents.executeJavaScript(`location.hash = "#/live?tab=overlay"; void 0`);
+  await wait(4000);
+  writeFileSync(join(directory, "overlay-settings.png"), (await window.webContents.capturePage()).toPNG());
+  return result;
+}
+
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => child?.kill());
+app.on("before-quit", () => { globalShortcut.unregisterAll(); overlay?.destroy(); child?.kill(); });

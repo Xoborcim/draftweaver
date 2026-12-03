@@ -18,6 +18,8 @@ const Misc = { Champions: lazy(() => import("./ui/pages/misc").then(m => ({ defa
   Activity: lazy(() => import("./ui/pages/misc").then(m => ({ default: m.ActivityPage }))),
   Bookmarks: lazy(() => import("./ui/pages/misc").then(m => ({ default: m.BookmarksPage }))),
   Compare: lazy(() => import("./ui/pages/misc").then(m => ({ default: m.ComparePage }))) };
+const Live = { Page: lazy(() => import("./ui/pages/live").then(m => ({ default: m.LivePage }))),
+  Report: lazy(() => import("./ui/pages/live").then(m => ({ default: m.LiveReportPage }))) };
 const Labs = { Duo: lazy(() => import("./ui/pages/labs").then(m => ({ default: m.DuoPage }))), Team: lazy(() => import("./ui/pages/labs").then(m => ({ default: m.TeamPage }))) };
 const Home = { Overview: lazy(() => import("./ui/pages/home").then(m => ({ default: m.OverviewPage }))),
   Analytics: lazy(() => import("./ui/pages/home").then(m => ({ default: m.AnalyticsPage }))),
@@ -34,6 +36,7 @@ const ICON: Row = {
   team: "M12 3l8 4v6c0 4-3.5 7-8 8-4.5-1-8-4-8-8V7z", training: "M12 21a9 9 0 100-18 9 9 0 000 18zm0-5a4 4 0 100-8 4 4 0 000 8zm0-3a1 1 0 100-2",
   records: "M8 21h8M12 17v4M6 4h12v4a6 6 0 01-12 0zM6 6H3a3 3 0 003 4M18 6h3a3 3 0 01-3 4", activity: "M3 5h18v16H3zM3 9h18M8 3v4M16 3v4",
   bookmarks: "M6 3h12v18l-6-4-6 4z", compare: "M8 3v18M16 3v18M3 8h5M16 16h5", overlay: "M3 5h18v12H3zM8 21h8",
+  live: "M12 12m-2.5 0a2.5 2.5 0 105 0 2.5 2.5 0 10-5 0M7.8 7.8a6 6 0 000 8.4M16.2 7.8a6 6 0 010 8.4M5 5a10 10 0 000 14M19 5a10 10 0 010 14",
   sync: "M20 12a8 8 0 01-14 5.3M4 12A8 8 0 0118 6.7M18 3v4h-4M6 21v-4h4", settings: "M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.6 1.6 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.6 1.6 0 00-2.7 1.1V21a2 2 0 01-4 0v-.1a1.6 1.6 0 00-2.7-1.1l-.1.1a2 2 0 11-2.8-2.8l.1-.1A1.6 1.6 0 003 15.4H3a2 2 0 010-4h.1a1.6 1.6 0 001.1-2.7l-.1-.1a2 2 0 112.8-2.8l.1.1A1.6 1.6 0 009.7 4.6V4a2 2 0 014 0v.1a1.6 1.6 0 002.7 1.1l.1-.1a2 2 0 112.8 2.8l-.1.1a1.6 1.6 0 001.1 2.7H21a2 2 0 010 4h-.1a1.6 1.6 0 00-1.5 1.3z",
 };
 const NAV: { section?: string; items: [string, string, string][] }[] = [
@@ -41,7 +44,7 @@ const NAV: { section?: string; items: [string, string, string][] }[] = [
     ["champions", "Champions", "/champions"], ["players", "Players", "/players"]] },
   { section: "Labs", items: [["duo", "Duo Lab", "/duo"], ["team", "Team Lab", "/team"], ["training", "Training", "/training"]] },
   { section: "Library", items: [["records", "Personal records", "/records"], ["activity", "Activity", "/activity"], ["bookmarks", "Bookmarks", "/bookmarks"], ["compare", "Compare", "/compare"]] },
-  { section: "System", items: [["overlay", "Overlay", "/overlay"], ["sync", "Data sync", "/sync"], ["settings", "Settings", "/settings"]] },
+  { section: "System", items: [["live", "Live & overlay", "/live"], ["sync", "Data sync", "/sync"], ["settings", "Settings", "/settings"]] },
 ];
 const FLAT = NAV.flatMap(group => group.items);
 const Icon = ({ name, size = 18 }: { name: string; size?: number }) => <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true"
@@ -143,7 +146,7 @@ function Shell() {
       else if (event.key === "?") setHelp(h => !h);
       else if (event.key === "Escape") { setHelp(false); setPalette(false); }
       else if (leader) {
-        const target: Row = { o: "/overview", m: "/matches", a: "/analytics/career", c: "/champions", p: "/players", d: "/duo", t: "/team", r: "/records", s: "/sync" };
+        const target: Row = { l: "/live", o: "/overview", m: "/matches", a: "/analytics/career", c: "/champions", p: "/players", d: "/duo", t: "/team", r: "/records", s: "/sync" };
         if (target[event.key.toLowerCase()]) go(target[event.key.toLowerCase()]);
         leader = false;
       } else if (event.key.toLowerCase() === "g") { leader = true; clearTimeout(timer); timer = setTimeout(() => leader = false, 1200); }
@@ -175,7 +178,8 @@ function Shell() {
       case "activity": return <Misc.Activity />;
       case "bookmarks": return <Misc.Bookmarks />;
       case "compare": return <Misc.Compare />;
-      case "overlay": return <Home.Overlay />;
+      case "overlay": return <Live.Page />;
+      case "live": return second === "session" ? <Live.Report key={path} id={decodeURIComponent(path.split("/")[3] ?? "")} /> : <Live.Page />;
       case "sync": return <Home.Sync sync={sync} />;
       case "settings": return <Home.Settings />;
       default: return <div className="empty"><strong>Page not found</strong><button onClick={() => go("/overview")}>Go to overview</button></div>;

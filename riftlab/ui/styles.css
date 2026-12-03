@@ -586,6 +586,21 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 12.5px; marg
 .palette.help dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; font-size: 12.5px; }
 .palette.help dd { margin: 0; color: var(--text-2); }
 
+/* ---------------------------------------------------------------- live */
+.diag th { position: static; width: 210px; vertical-align: top; color: var(--text-2); font-weight: 600; font-size: 12px; white-space: normal; }
+.diag td { height: auto; } .log li { font-size: 12px; color: var(--text-2); }
+.gate { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: start; padding: 10px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; cursor: pointer; color: var(--text-2); }
+.gate input { margin-top: 3px; } .gate span { display: grid; gap: 2px; } .gate b { color: var(--text); font-size: 12.5px; }
+.gate code { grid-column: 2; font-size: 10.5px; color: var(--faint); }
+.gate.on { border-color: var(--accent-2); background: #12201f; } .gate.disabled { opacity: .5; cursor: default; }
+.live-now { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; } .live-now > div { display: grid; }
+.live-now .stat { background: none; box-shadow: none; padding: 0 10px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px 20px; align-items: center; margin-bottom: 14px; }
+.overlay-stage { position: relative; height: 260px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: radial-gradient(ellipse at 40% 60%, #23362f 0%, #141f1c 55%, #0c1210 100%); }
+.notice-line { border: 1px solid #5a4a26; background: #d8b5630f; color: #ecd69b; border-radius: 6px; padding: 9px 12px; font-size: 12.5px; }
+.layout-help { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0 0 10px; font-size: 12.5px; } .layout-help dt { font-weight: 650; } .layout-help dd { margin: 0; color: var(--text-2); }
+.player-hero.win { box-shadow: inset 3px 0 0 var(--win); } .player-hero.loss { box-shadow: inset 3px 0 0 var(--loss); }
+
 @media (max-width: 1280px) {
   .match-row.expanded { grid-template-columns: 100px 140px 110px 86px minmax(190px, 1fr) 28px; }
   .match-row.expanded .m-lane { display: none; }

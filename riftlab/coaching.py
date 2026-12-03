@@ -13,6 +13,8 @@ TARGETS = {
     "cs_5": 25, "cs_10": 60, "cs_15": 100, "cs_20": 135, "cs_25": 165, "cs_30": 195,
     "cs_per_minute": 6.5, "deaths_per_game": 6, "deathless_before_10_rate": 0.45, "mid_deaths_per_10": 2,
 }
+# Optional targets used by the live milestone engine. They are not part of the default ADC goal version.
+EXTRA_TARGETS = {"early_cs_per_minute", "mid_cs_per_minute"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS goal_versions (
  id INTEGER PRIMARY KEY, role TEXT NOT NULL, created_ms INTEGER NOT NULL, goals TEXT NOT NULL
@@ -49,7 +51,7 @@ def connect_training(path: Path):
 
 
 def save_goals(db, role, targets):
-    if role not in LANES or not isinstance(targets, dict) or set(targets) - TARGETS.keys():
+    if role not in LANES or not isinstance(targets, dict) or set(targets) - TARGETS.keys() - EXTRA_TARGETS:
         raise ValueError("Unknown role or training target.")
     if any(type(value) not in (int, float) or not isfinite(value) or value < 0 for value in targets.values()):
         raise ValueError("Targets must be finite nonnegative numbers.")
@@ -108,6 +110,8 @@ def evaluate(archive, block, targets):
     complete = len(games) >= block["target_games"]
     outcomes = []
     for key, target in targets.items():
+        if key not in values:
+            continue  # live-only targets (phase farming) are evaluated per game by the milestone engine
         row = values[key]
         current = row["value"]
         lower = key in ("mid_deaths_per_10", "deaths_per_game")
