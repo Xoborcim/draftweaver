@@ -1,0 +1,7 @@
+riot_id = "134340#Mog"
+platform = "NA1"
+region = "americas"
+# database = "data/riftlab.sqlite3"
+primary_role = "ADC"
+secondary_role = "Support"
+champion_focus = ["Jhin", "Ashe", "Sivir"]

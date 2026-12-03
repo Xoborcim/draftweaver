@@ -1,0 +1,47 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+
+# Node / Electron
+node_modules/
+riftlab/dist/
+*.log
+
+# Local configuration and credentials
+riftlab.toml
+.env
+.env.*
+*.pem.local
+*credential*
+*secret*
+!riftlab/win_credentials.py
+
+# Archives, databases, caches and backups (contain Riot IDs and raw match data)
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.db
+*.db-*
+*.sqlite3-wal
+*.sqlite3-shm
+ddragon/
+
+# Private exports and screenshots of real matches
+exports/
+*.zip
+*.parquet
+docs/screenshots/
+riftlab-smoke/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+tsconfig.check.json
+pytest-cache-files-*/
+/data/

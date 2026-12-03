@@ -1,0 +1,9 @@
+{
+  "name": "riftlab-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "main": "dist/main.cjs",
+  "scripts": {"build": "node desktop-build.cjs", "start": "electron ."},
+  "dependencies": {"electron": "44.5.1", "react": "19.3.1", "react-dom": "19.3.1"},
+  "devDependencies": {"esbuild": "0.28.2", "typescript": "5.9.3"}
+}
