@@ -11,8 +11,9 @@ possible. Nothing here creates the production environment, changes Tailscale or 
 
 * M1 (tag `v0.5.0-m1`) and M2 (0.6.0.dev3, tag `v0.6.0-m2`, 62/62 smoke checks, recovery drill and stability
   observation; `docs/selfhosted/10-m2-acceptance.md`) passed on the homelab.
-* **0.7.0.dev1 (M3: authentication, authorization, friend groups) is ready for homelab staging acceptance.** M4 stays
-  blocked until it passes.
+* 0.7.0.dev1 (M3: authentication, authorization, friend groups) passed homelab staging acceptance on 2026-12-04:
+  125/125 smoke checks, recovery drill with auth state, stability observation (`docs/selfhosted/13-m3-acceptance.md`).
+  M4 stays blocked until the operator confirms.
 
 ## What is new in 0.7.0 (M3)
 
