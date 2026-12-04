@@ -154,7 +154,7 @@ class FriendRequest(BaseModel):
 
 
 class TeamRequest(BaseModel):
-    members: list[str] = Field(min_length=5, max_length=5)
+    members: list[str] = Field(min_length=5, max_length=9)
     queue: int = 440
     days: int | None = Field(default=None, ge=1)
     weights: dict[str, float] | None = None

@@ -136,7 +136,7 @@ def error_response(status, code, message, *, retry_after=None, reason=None):
 
 
 class TeamExplore(Body):
-    members: list[str] = Field(min_length=5, max_length=5)
+    members: list[str] = Field(min_length=5, max_length=9)
     queue: int = 440
     days: int | None = Field(None, ge=1, le=3650)
     weights: dict[str, float] | None = None

@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import datetime, timezone
+import pytest
 import json
 import httpx
 
@@ -145,3 +146,22 @@ def test_block_versions_and_notes_survive_goal_edits(directory):
     blocks = status(path)["blocks"]
     assert blocks[0]["id"] == newer and blocks[0]["goals"]["cs_5"] == 30
     assert blocks[1]["goals"]["cs_5"] == 25 and blocks[1]["closed_ms"] is not None
+
+
+def test_team_explorer_chooses_lineups_from_a_larger_group(archive):
+    resolve(archive)
+    identities = (PARTNER, FRIEND, THIRD, "E"*78)
+    for number in (1, 2, 3):
+        game(archive, number, identities, queue=440, timeline=True)
+    tokens = ["self"]
+    for index, puuid in enumerate(identities + ("F"*78,)):
+        name = f"Friend{index}"
+        scoped = Archive(archive.db, archive.settings.model_copy(update={"riot_id": name + "#NA1"}))
+        tokens.append(register(archive, scoped, Account(puuid=puuid, gameName=name, tagLine="NA1"))["member_id"])
+    outcome = explore(archive, tokens)  # six people: five lineups of five that include "self", 120 permutations each
+    assert outcome["pool_size"] == 6 and outcome["lineups_tested"] == 5 and outcome["assignments_tested"] == 600
+    best = outcome["configurations"][0]
+    assert best["bench"] == ["Friend4#NA1"], "the member without games in this queue sits out"
+    assert len(best["assignment"]) == 5
+    with pytest.raises(ValueError):
+        explore(archive, tokens[1:])  # without "self"

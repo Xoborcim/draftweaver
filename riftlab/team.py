@@ -1,5 +1,5 @@
 from collections import defaultdict
-from itertools import permutations
+from itertools import combinations, permutations
 import json
 from statistics import mean
 import time
@@ -313,16 +313,20 @@ def explore(archive, member_ids, *, queue=440, days=None, weights=None):
             or not isfinite(sum(weights.values())) or sum(weights.values()) <= 0):
         raise ValueError("Provide all five finite nonnegative weights with a positive sum.")
     catalog = members(archive, private=True)
-    if len(member_ids) != 5 or len(set(member_ids)) != 5 or "self" not in member_ids or not set(member_ids) <= catalog.keys():
-        raise ValueError("Select exactly five different tracked accounts, including yourself.")
+    if not 5 <= len(member_ids) <= 9 or len(set(member_ids)) != len(member_ids) or "self" not in member_ids             or not set(member_ids) <= catalog.keys():
+        raise ValueError("Select five to nine different tracked accounts, including yourself.")
     games = {token: observations(archive, catalog[token], [], days, queue) for token in member_ids}
     profiles = {token: {role: role_profile(data, role) for role in ROLES} for token, data in games.items()}
     candidates = []
     tested = 0
     eligible_assignments = 0
-    for assignment in permutations(ROLES):
+    # With more than five people, every five-person lineup that includes the requester is evaluated; the people left
+    # out of a configuration are listed with it, so the choice is explicit rather than implied.
+    others = [token for token in member_ids if token != "self"]
+    lineups = [("self", *rest) for rest in combinations(others, 4)]
+    for lineup, assignment in ((lineup, assignment) for lineup in lineups for assignment in permutations(ROLES)):
         tested += 1
-        pairing = dict(zip(member_ids, assignment))
+        pairing = dict(zip(lineup, assignment))
         if any(role in catalog[token]["excluded_roles"] or
                catalog[token]["role_locks"] and role not in catalog[token]["role_locks"] for token, role in pairing.items()):
             continue
@@ -348,7 +352,7 @@ def explore(archive, member_ids, *, queue=440, days=None, weights=None):
                 detail["estimate"]["value"]*100 if detail["estimate"] is not None else None for detail in pairing_details]),
             "consistency": fully_observed(consistency),
             "role_preference": fully_observed([100 if pairing[token] in catalog[token]["preferred_roles"] else
-                                               0 if catalog[token]["preferred_roles"] else None for token in member_ids]),
+                                               0 if catalog[token]["preferred_roles"] else None for token in lineup]),
         }
         active = [key for key in weights if parts[key] is not None and weights[key] > 0]
         available = sum(weights[key] for key in active)
@@ -365,10 +369,12 @@ def explore(archive, member_ids, *, queue=440, days=None, weights=None):
                            "coverage": available/sum(weights.values()), "coverage_group": sorted(active),
                            "sensitivity": {"low": role_low*role_weight/available,
                                            "high": (role_high*role_weight + (available-role_weight)*100)/available},
-                           "role_pair_evidence": pairing_details})
+                           "role_pair_evidence": pairing_details,
+                           "bench": [catalog[token]["riot_id"] for token in member_ids if token not in lineup]})
     candidates.sort(key=lambda result: (-result["coverage"], result["coverage_group"], -result["score"]))
     best = candidates[0]["coverage_group"] if candidates else None
-    return {"assignments_tested": tested, "allowed_by_role_preferences": eligible_assignments,
+    return {"pool_size": len(member_ids), "lineups_tested": len(lineups),
+            "assignments_tested": tested, "allowed_by_role_preferences": eligible_assignments,
             "supported_assignments": len(candidates), "generated_at": utc_date(int(time.time()*1000)),
             "displayed_coverage_group": best, "configurations": [row for row in candidates
                                                                if row["coverage_group"] == best][:5]}

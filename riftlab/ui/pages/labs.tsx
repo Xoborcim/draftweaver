@@ -220,20 +220,21 @@ function Explorer({ people, queue, days }: { people: Row[]; queue: string; days:
   const [result, setResult] = useState<Row>(), [busy, setBusy] = useState(false);
   const toast = useToast();
   const evaluate = () => { setBusy(true); post("/team/explore", { members, queue: +queue, days: days ? +days : null, weights }).then(setResult).catch(e => toast(e.message)).finally(() => setBusy(false)); };
-  return <Panel title="Team configuration explorer" info="Enumerates all 120 role permutations of five accounts. A role needs at least three observed games for an account. Weights are provisional and editable.">
+  return <Panel title="Team configuration explorer" info="Choose five to nine people. With more than five, every lineup of five that includes you is tried, with all 120 role assignments each. A role needs at least three observed games for an account. Weights are provisional and editable.">
     <div className="cohort">{people.map(p => <label key={p.member_id} className="check"><input type="checkbox" checked={members.includes(p.member_id)} disabled={p.member_id === "self"}
       onChange={() => setMembers(members.includes(p.member_id) ? members.filter(x => x !== p.member_id) : [...members, p.member_id])} />{p.riot_id.split("#")[0]}</label>)}
-      <button disabled={members.length !== 5 || busy} onClick={evaluate}>{busy ? "Evaluating…" : "Evaluate assignments"}</button>
-      <small className="fine">{members.length}/5 selected</small></div>
+      <button disabled={members.length < 5 || members.length > 9 || busy} onClick={evaluate}>{busy ? "Evaluating…" : "Evaluate assignments"}</button>
+      <small className="fine">{members.length} selected (5–9)</small></div>
     <details><summary>Compatibility weights</summary><div className="weights">{Object.entries(weights).map(([k, v]) => <label key={k} className="slider">{nice(k)} <output>{v}</output>
       <input type="range" min={0} max={60} value={v} onChange={e => setWeights({ ...weights, [k]: +e.target.value })} /></label>)}</div></details>
-    {!result ? <Empty title="Select yourself and four tracked friends" /> : <>
-      <p className="fine">{result.assignments_tested} assignments tested · {result.supported_assignments} supported by observed games</p>
+    {!result ? <Empty title="Select yourself and four to eight group members" /> : <>
+      <p className="fine">{result.lineups_tested > 1 ? `${result.lineups_tested} lineups · ` : ""}{result.assignments_tested} assignments tested · {result.supported_assignments} supported by observed games</p>
       {result.configurations.length ? <div className="configs">{result.configurations.map((c: Row, i: number) => <article key={i} className="config">
         <header><b>#{i + 1}</b><span className="score">{num(c.score, 0)}</span><small>coverage {pct(c.coverage, 0)} · sensitivity {num(c.sensitivity.low, 0)}–{num(c.sensitivity.high, 0)}</small></header>
         <div className="diagram">{ROLE_ORDER.map(role => { const a = c.assignment.find((x: Row) => x.role === role);
           return <div key={role} className={"slot " + role.toLowerCase()}><RoleIcon role={role} size={16} /><b>{a?.riot_id?.split("#")[0] ?? "—"}</b><small>n={a?.games ?? 0}</small></div>; })}</div>
         <p className="fine">{Object.entries(c.components).map(([k, v]) => nice(k) + " " + num(v as number, 0)).join(" · ")}</p>
+        {c.bench?.length > 0 && <p className="fine" data-testid="team-bench">Sitting out: {c.bench.map((r: string) => r.split("#")[0]).join(", ")}</p>}
         <p className="fine">Pair evidence: {c.role_pair_evidence.map((p: Row) => p.roles.map((r: string) => ROLES[r]).join("/") + " n=" + p.n).join(" · ") || "none"}</p></article>)}</div>
         : <Empty title="No supported configuration">Every role in an assignment needs at least three observed games for that account.</Empty>}</>}
   </Panel>;

@@ -481,8 +481,8 @@ class DesktopViews:
 
     def team_explore(self, access, group_ref, account_ref, members, *, queue=440, days=None, weights=None):
         from riftlab.team import explore
-        if queue not in (420, 440) or not isinstance(members, list) or len(members) != 5:
-            raise invalid_request("Select exactly five accounts and a ranked queue.")
+        if queue not in (420, 440) or not isinstance(members, list) or not 5 <= len(members) <= 9:
+            raise invalid_request("Select five to nine accounts and a ranked queue.")
         days = bounded_int(days, "days", 1, 3650)
         grant, settings = self.p._grant(access, group_ref, account_ref)
         self._visible(access, grant, settings, members)
