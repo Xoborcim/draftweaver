@@ -38,6 +38,8 @@ def main(argv=None):
     egress = commands.add_parser("egress-check", help="Exit 0 if outbound internet (Riot) is NOT reachable")
     egress.add_argument("--host", action="append", default=None)
     commands.add_parser("resources", help="Print host load, memory and bulk-work admission")
+    pre = commands.add_parser("preflight", help="Check identity, secret access and writable directories for a role")
+    pre.add_argument("--role", required=True, choices=["migrate", "api", "worker", "tools"])
     jobs = commands.add_parser("jobs", help="Inspect and manage queued jobs")
     job_commands = jobs.add_subparsers(dest="jobs_command", required=True)
     enqueue = job_commands.add_parser("enqueue")
@@ -52,6 +54,21 @@ def main(argv=None):
     wait.add_argument("--timeout", type=float, default=60)
     job_commands.add_parser("list").add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
+
+    import os
+    from riftlab.server import preflight
+    secrets_dir = Path(os.environ.get("RIFTLAB_SECRETS_DIR", "/run/secrets"))
+    if args.command == "preflight":
+        result = preflight.run(args.role, secrets_dir)
+        print(json.dumps(result))
+        return 0 if result["ok"] else 78
+    if args.command in ("api", "worker", "migrate"):
+        result = preflight.run(args.command, secrets_dir)
+        if not result["ok"]:  # fail before touching secrets or the database, with actionable messages
+            print(json.dumps({"level": "ERROR", "service": args.command, "message": "preflight failed",
+                              "problems": result["problems"], "uid": result.get("uid"), "gid": result.get("gid")}),
+                  file=sys.stderr)
+            return 78
 
     from riftlab.server.config import ServerConfig
     from riftlab.server.logs import configure, event

@@ -1,13 +1,28 @@
 # RiftLab server image (API, worker and maintenance commands). Contains no secrets.
-FROM python:3.13-slim AS base
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
-RUN groupadd --system riftlab && useradd --system --gid riftlab --home-dir /app --shell /usr/sbin/nologin riftlab
+#
+# Identity: the runtime user is non-root and its UID/GID are build arguments. Build with the deployment user's
+# IDs (the owner of the 0600 secret files) so that fresh named volumes are created with matching ownership;
+# Compose also runs the containers with `user: ${RIFTLAB_UID}:${RIFTLAB_GID}`. The defaults are deliberately not
+# 1000 so a missing setting is obvious in preflight rather than silently matching one particular host.
+FROM python:3.13-slim
+ARG RIFTLAB_UID=10001
+ARG RIFTLAB_GID=10001
+# Bounded network retries for flaky connections. TLS certificate verification stays enabled.
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_RETRIES=8 PIP_DEFAULT_TIMEOUT=60
+RUN test "${RIFTLAB_UID}" -gt 0 && test "${RIFTLAB_GID}" -gt 0 \
+    || { echo "RIFTLAB_UID and RIFTLAB_GID must be non-zero (never root)" >&2; exit 1; }; \
+    getent group "${RIFTLAB_GID}" >/dev/null || groupadd --system --gid "${RIFTLAB_GID}" riftlab; \
+    getent passwd "${RIFTLAB_UID}" >/dev/null || useradd --system --uid "${RIFTLAB_UID}" --gid "${RIFTLAB_GID}" \
+        --home-dir /app --no-create-home --shell /usr/sbin/nologin riftlab
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY riftlab ./riftlab
-RUN rm -rf riftlab/node_modules riftlab/dist riftlab/ui riftlab/*.ts riftlab/*.tsx riftlab/*.cjs riftlab/*.html \
-    && pip install ".[server]" && mkdir -p /data && chown riftlab:riftlab /data
-USER riftlab
+RUN rm -rf riftlab/node_modules riftlab/dist riftlab/ui \
+    && for attempt in 1 2 3; do pip install ".[server]" && break; echo "pip install failed (attempt ${attempt}); retrying" >&2; sleep $((attempt * 15)); done \
+    && pip show riftlab >/dev/null \
+    && install -d -o "${RIFTLAB_UID}" -g "${RIFTLAB_GID}" -m 0750 /data /backups /work
+USER ${RIFTLAB_UID}:${RIFTLAB_GID}
 EXPOSE 8443
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=4 CMD ["riftlab-server", "health"]
 ENTRYPOINT ["riftlab-server"]

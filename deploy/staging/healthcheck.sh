@@ -2,7 +2,7 @@
 # Quick status of the staging stack. Read-only.
 set -uo pipefail
 cd "$(dirname "$0")"
-COMPOSE=(docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env)
+COMPOSE=(docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env)
 PORT=$(grep -E '^STAGING_PORT=' staging.env | cut -d= -f2)
 "${COMPOSE[@]}" ps --format 'table {{.Name}}\t{{.State}}\t{{.Status}}'
 echo

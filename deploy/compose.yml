@@ -1,9 +1,17 @@
 # RiftLab self-hosted stack (M1). Private use over a tailnet only. See docs/selfhosted/m1-operations.md.
 name: riftlab
 
+# Identity: app containers run as the non-root deployment user that owns the 0600 secret files. init-secrets.sh
+# writes RIFTLAB_UID/RIFTLAB_GID into .env; Compose refuses to start without them. Same model as staging.
 x-server: &server
   image: riftlab-server:${RIFTLAB_VERSION:-0.5.0-dev}
-  build: { context: .., dockerfile: deploy/Dockerfile }
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+    args:
+      RIFTLAB_UID: ${RIFTLAB_UID:?missing RIFTLAB_UID - run ./init-secrets.sh}
+      RIFTLAB_GID: ${RIFTLAB_GID:?missing RIFTLAB_GID - run ./init-secrets.sh}
+  user: "${RIFTLAB_UID:?missing RIFTLAB_UID - run ./init-secrets.sh}:${RIFTLAB_GID:?missing RIFTLAB_GID - run ./init-secrets.sh}"
   env_file: .env
   environment:
     RIFTLAB_DB_HOST: postgres

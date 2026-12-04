@@ -1,11 +1,20 @@
 # Draftweaver/RiftLab STAGING stack — synthetic data and fake credentials only.
 # Everything is namespaced "draftweaver-staging": project, containers, networks, volumes, database, secrets, port, backups.
-# Run from this directory:  docker compose -f compose.staging.yml --env-file staging.env up -d
+# Run from this directory:
+#   docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env up -d
 name: draftweaver-staging
 
+# Identity: app containers run as the deployment user that owns the 0600 secret files. init-staging-secrets.sh
+# records that user's numeric IDs in staging.ids.env; Compose refuses to start without them.
 x-server: &server
-  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.5.0-staging}
-  build: { context: ../.., dockerfile: deploy/Dockerfile }
+  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.5.0-dev2}
+  build:
+    context: ../..
+    dockerfile: deploy/Dockerfile
+    args:
+      RIFTLAB_UID: ${RIFTLAB_UID:?missing RIFTLAB_UID - run ./init-staging-secrets.sh}
+      RIFTLAB_GID: ${RIFTLAB_GID:?missing RIFTLAB_GID - run ./init-staging-secrets.sh}
+  user: "${RIFTLAB_UID:?missing RIFTLAB_UID - run ./init-staging-secrets.sh}:${RIFTLAB_GID:?missing RIFTLAB_GID - run ./init-staging-secrets.sh}"
   env_file: staging.env
   environment:
     RIFTLAB_DB_HOST: postgres
@@ -21,6 +30,8 @@ x-server: &server
 
 services:
   postgres:
+    # The official image reads POSTGRES_PASSWORD_FILE as root during first initialization, then drops to its own
+    # non-root postgres user for the server process. Its data volume is owned by that user, not RIFTLAB_UID.
     image: postgres:16
     container_name: draftweaver-staging-postgres
     environment:

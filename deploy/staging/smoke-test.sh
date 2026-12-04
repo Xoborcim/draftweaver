@@ -7,7 +7,9 @@ set -uo pipefail
 cd "$(dirname "$0")"
 
 PROJECT=draftweaver-staging
-COMPOSE=(docker compose -p "$PROJECT" -f compose.staging.yml --env-file staging.env)
+COMPOSE=(docker compose -p "$PROJECT" -f compose.staging.yml --env-file staging.env --env-file staging.ids.env)
+IMAGE="draftweaver-staging-server:$(sed -n 's/^STAGING_IMAGE_TAG=//p' staging.env)"
+RUN_UID=$(sed -n 's/^RIFTLAB_UID=//p' staging.ids.env 2>/dev/null); RUN_GID=$(sed -n 's/^RIFTLAB_GID=//p' staging.ids.env 2>/dev/null)
 PORT=$(grep -E '^STAGING_PORT=' staging.env | cut -d= -f2); PORT=${PORT:-8773}
 BASE="http://127.0.0.1:${PORT}"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
@@ -50,10 +52,17 @@ log ""
 for required in curl python3; do
   command -v "$required" >/dev/null || { echo "Missing required command: $required"; exit 2; }
 done
-[ -f staging-secrets/riot_api_key ] || { echo "Run ./init-staging-secrets.sh first."; exit 2; }
-grep -q '^STAGING-FAKE-' staging-secrets/riot_api_key || { echo "Refusing: staging riot_api_key is not the fake staging key."; exit 2; }
+[ -f staging-secrets/riot_api_key ] && [ -f staging.ids.env ] || { echo "Run ./init-staging-secrets.sh first."; exit 2; }
+grep -q '^STAGING-FAKE-' staging-secrets/riot_api_key || { echo "Refusing: staging riot_api_key is not the fake staging key (run as the deployment user ${RUN_UID})."; exit 2; }
 
-log "## Build and startup"
+log "## Preflight (host)"
+if ./preflight.sh --host-only >>"reports/preflight-${STAMP}.log" 2>&1; then
+  pass "host preflight: identity ${RUN_UID}:${RUN_GID}, secret ownership and modes, directories"
+else
+  fail "host preflight" "see reports/preflight-${STAMP}.log"; cat "reports/preflight-${STAMP}.log"; log "Aborting before build."; exit 1
+fi
+
+log ""; log "## Build and startup"
 if [ "${1:-}" != "--no-build" ]; then
   start=$SECONDS
   if "${COMPOSE[@]}" build --pull >>"reports/build-${STAMP}.log" 2>&1; then
@@ -62,7 +71,12 @@ if [ "${1:-}" != "--no-build" ]; then
     fail "clean image build" "see reports/build-${STAMP}.log"; log "Aborting: no image."; exit 1
   fi
 fi
-log "image:    $(docker image inspect "draftweaver-staging-server:0.5.0-staging" --format '{{.Architecture}} {{.Os}} {{.Size}}' | awk '{printf "%s/%s %.0f MB", $2, $1, $3/1048576}')"
+log "image:    $(docker image inspect "$IMAGE" --format '{{.Architecture}} {{.Os}} {{.Size}} {{.Config.User}}' | awk '{printf "%s/%s %.0f MB, user %s", $2, $1, $3/1048576, $4}')"
+if ./preflight.sh >>"reports/preflight-${STAMP}.log" 2>&1; then
+  pass "container preflight: image user, volume ownership, migrate/api/worker/tools secret access under their real identity"
+else
+  fail "container preflight" "see reports/preflight-${STAMP}.log"; tail -20 "reports/preflight-${STAMP}.log"; log "Aborting before startup."; exit 1
+fi
 start=$SECONDS
 "${COMPOSE[@]}" up -d >>"reports/up-${STAMP}.log" 2>&1 || fail "compose up" "see reports/up-${STAMP}.log"
 if wait_ready 240; then pass "stack ready after $((SECONDS - start)) s (cold start)"; else fail "stack ready" "API /v1/ready never returned 200"; fi
@@ -75,6 +89,20 @@ check "postgres accepts connections" "${COMPOSE[@]}" exec -T postgres pg_isready
 ready=$(curl -s "$BASE/v1/ready")
 [ "$(echo "$ready" | json 'd["checks"]')" = "{'database': 'ok', 'migrations': 'ok', 'worker': 'ok'}" ] && pass "GET /v1/ready (database, migrations, worker)" || fail "GET /v1/ready" "$ready"
 check "worker heartbeat fresh" cli worker-check
+
+log ""; log "## Runtime identity"
+ids_ok=1
+for service in api worker; do
+  actual="$("${COMPOSE[@]}" exec -T "$service" id -u):$("${COMPOSE[@]}" exec -T "$service" id -g)"
+  [ "$actual" = "${RUN_UID}:${RUN_GID}" ] || { ids_ok=0; log "      $service runs as $actual"; }
+done
+[ "$(docker inspect -f '{{.Config.User}}' draftweaver-staging-migrate)" = "${RUN_UID}:${RUN_GID}" ] || ids_ok=0
+[ "$ids_ok" = 1 ] && pass "migrate, api and worker run as non-root ${RUN_UID}:${RUN_GID}" || fail "app containers run as ${RUN_UID}:${RUN_GID}"
+pg_uids=$(docker top draftweaver-staging-postgres -o pid,uid 2>/dev/null | awk 'NR > 1 {print $2}' | sort -u | xargs)
+[ -n "$pg_uids" ] && [[ " $pg_uids " != *" 0 "* ]] && pass "PostgreSQL processes run as non-root (UID ${pg_uids})" || fail "PostgreSQL runs as non-root" "UIDs: ${pg_uids}"
+"${COMPOSE[@]}" exec -T worker sh -c 'touch /data/.probe && rm /data/.probe' && pass "worker data volume writable by ${RUN_UID}" || fail "worker data volume writable"
+secrets_mode=$(stat -c '%a' staging-secrets/postgres_password staging-secrets/token_pepper staging-secrets/riot_api_key | sort -u | xargs)
+[ "$secrets_mode" = 600 ] && pass "secret files still mode 600 on the host" || fail "secret files mode 600" "modes: $secrets_mode"
 
 log ""; log "## Jobs"
 ping=$(cli ping-worker --timeout 30)
@@ -177,7 +205,7 @@ done
 log "  drained in $((SECONDS - start)) s"
 log "disk:"
 docker system df -v 2>/dev/null | grep -E 'draftweaver-staging' | sed 's/^/  /' | tee -a "$REPORT" >/dev/null
-log "  image $(docker image inspect draftweaver-staging-server:0.5.0-staging --format '{{.Size}}' | awk '{printf "%.0f MB", $1/1048576}'), postgres:16 $(docker image inspect postgres:16 --format '{{.Size}}' | awk '{printf "%.0f MB", $1/1048576}')"
+log "  image $(docker image inspect "$IMAGE" --format '{{.Size}}' | awk '{printf "%.0f MB", $1/1048576}'), postgres:16 $(docker image inspect postgres:16 --format '{{.Size}}' | awk '{printf "%.0f MB", $1/1048576}')"
 log "host after tests: load $(cut -d' ' -f1-3 /proc/loadavg); $(free -m | awk '/Mem:/ {print $7" MiB available"}')"
 log '```'
 

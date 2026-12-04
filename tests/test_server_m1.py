@@ -259,7 +259,7 @@ def test_compose_security_boundaries():
         assert services[name]["read_only"] is True and services[name]["cap_drop"] == ["ALL"]
         assert not any("KEY" in key or "PASSWORD" in key for key in services[name].get("environment", {}))
     dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
-    assert "USER riftlab" in dockerfile and "HEALTHCHECK" in dockerfile and "secrets" not in dockerfile.split("COPY", 1)[1]
+    assert "USER ${RIFTLAB_UID}:${RIFTLAB_GID}" in dockerfile and "HEALTHCHECK" in dockerfile and "secrets" not in dockerfile.split("COPY", 1)[1]
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8")
     assert "deploy/secrets" in ignored and "*.sqlite3*" in ignored
 
@@ -402,3 +402,121 @@ def test_staging_compose_is_isolated_and_bounded():
     assert "STAGING-FAKE-NOT-A-RIOT-KEY" in script and "read " not in script  # never prompts for a real key
     smoke = (staging / "smoke-test.sh").read_text(encoding="utf-8")
     assert "Refusing: staging riot_api_key is not the fake staging key" in smoke
+
+
+# ------------------------------------------------------------------- secret ownership and preflight (dev2)
+
+from riftlab.server import preflight as pf
+
+
+def secret(uid=1000, gid=1000, mode=0o600, size=24, readable=True):
+    return pf.FileFacts(True, uid, gid, mode, size, readable)
+
+
+def writable(uid=1000):
+    return pf.DirFacts(True, uid, True)
+
+
+def all_dirs(role, uid=1000):
+    return {path: writable(uid) for path in pf.WRITABLE_DIRS[role]}
+
+
+@pytest.mark.parametrize("uid", [1000, 1001, 2001, 65534])
+def test_preflight_passes_when_container_identity_matches_secret_owner(uid):
+    for role, names in pf.ROLE_SECRETS.items():
+        secrets = {name: secret(uid, uid) for name in names}
+        assert pf.evaluate(role, uid, uid, secrets, all_dirs(role, uid)) == [], role
+
+
+def test_preflight_reports_mismatched_owner_with_actionable_fix():
+    problems = pf.evaluate("migrate", 999, 999, {"postgres_password": secret(1000, 1000, readable=False)}, all_dirs("migrate"))
+    assert len(problems) == 1
+    assert "owned by UID 1000:1000 but the container runs as UID 999:999" in problems[0]
+    assert "RIFTLAB_UID=1000 RIFTLAB_GID=1000" in problems[0]
+
+
+def test_preflight_keeps_strict_secret_modes_and_reports_missing_and_root():
+    for insecure in (0o640, 0o644, 0o604, 0o660, 0o666):
+        problems = pf.evaluate("api", 1000, 1000, {"postgres_password": secret(mode=insecure), "token_pepper": secret()}, all_dirs("api"))
+        assert any("must be 0600" in item for item in problems), oct(insecure)
+    missing = pf.evaluate("worker", 1000, 1000, {"postgres_password": secret()}, all_dirs("worker"))
+    assert missing == ["Secret riot_api_key is missing. Run the secret initialization script."]
+    root = pf.evaluate("worker", 0, 0, {"postgres_password": secret(0, 0), "riot_api_key": secret(0, 0)}, all_dirs("worker", 0))
+    assert any("running as root" in item for item in root)
+    empty = pf.evaluate("migrate", 1000, 1000, {"postgres_password": secret(size=0)}, all_dirs("migrate"))
+    assert empty == ["Secret postgres_password is empty."]
+
+
+def test_preflight_enforces_api_and_worker_secret_isolation():
+    leaked = pf.evaluate("api", 1000, 1000, {name: secret() for name in ("postgres_password", "token_pepper", "riot_api_key")},
+                         all_dirs("api"))
+    assert leaked == ["Secret riot_api_key must not be mounted into the api container."]
+    assert pf.ROLE_SECRETS["worker"] == {"postgres_password", "riot_api_key"} and "token_pepper" in pf.FORBIDDEN_SECRETS["worker"]
+    assert pf.ROLE_SECRETS["migrate"] == {"postgres_password"} and "riot_api_key" in pf.FORBIDDEN_SECRETS["migrate"]
+
+
+def test_preflight_detects_volume_owned_by_older_image():
+    dirs = {"/tmp": writable(1000), "/data": pf.DirFacts(True, 999, False)}
+    problems = pf.evaluate("worker", 1000, 1000, {"postgres_password": secret(), "riot_api_key": secret()}, dirs)
+    assert len(problems) == 1 and "/data is not writable by UID 1000 (owned by UID 999)" in problems[0]
+    assert "recreate it or chown" in problems[0]
+
+
+def test_preflight_reads_real_files_without_exposing_contents(tmp_path):
+    (tmp_path / "postgres_password").write_text("super-secret-value")
+    facts = pf._file_facts(tmp_path / "postgres_password")
+    assert facts.exists and facts.readable and facts.size == len("super-secret-value")
+    result = pf.run("migrate", tmp_path)
+    assert "super-secret-value" not in json.dumps(result)
+
+
+def test_cli_refuses_to_start_when_preflight_fails(monkeypatch, capsys):
+    from riftlab.server import cli
+    monkeypatch.setattr(pf, "run", lambda role, directory: {"role": role, "ok": False, "uid": 999, "gid": 999,
+                                                            "problems": ["Secret postgres_password is owned by UID 1000:1000 …"]})
+    for command in ("migrate", "api", "worker"):
+        assert cli.main([command]) == 78
+    error = capsys.readouterr().err
+    assert "preflight failed" in error and "owned by UID 1000:1000" in error
+
+
+def test_compose_files_run_as_configured_non_root_identity():
+    for path, script in ((ROOT / "deploy" / "staging" / "compose.staging.yml", "init-staging-secrets.sh"),
+                         (ROOT / "deploy" / "compose.yml", "init-secrets.sh")):
+        compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name in ("migrate", "api", "worker"):
+            service = compose["services"][name]
+            assert service["user"].startswith("${RIFTLAB_UID:?") and ":${RIFTLAB_GID:?" in service["user"], (path, name)
+            assert set(service["build"]["args"]) == {"RIFTLAB_UID", "RIFTLAB_GID"}
+            assert script in service["user"]
+        assert "user" not in compose["services"]["postgres"]  # the official image manages its own non-root user
+    staging = yaml.safe_load((ROOT / "deploy" / "staging" / "compose.staging.yml").read_text(encoding="utf-8"))
+    # Existing staging volumes keep their names, so a database created by dev1 can be reused if desired.
+    assert staging["volumes"]["pgdata"]["name"] == "draftweaver-staging-pgdata"
+    assert staging["services"]["postgres"]["environment"]["POSTGRES_DB"] == "riftlab_staging"
+
+
+def test_dockerfile_identity_and_build_reliability():
+    text = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    assert "ARG RIFTLAB_UID=10001" in text and "ARG RIFTLAB_GID=10001" in text  # never silently 1000
+    assert "USER ${RIFTLAB_UID}:${RIFTLAB_GID}" in text and "USER root" not in text
+    assert 'test "${RIFTLAB_UID}" -gt 0' in text  # refuses to build a root identity
+    assert 'install -d -o "${RIFTLAB_UID}" -g "${RIFTLAB_GID}" -m 0750 /data /backups /work' in text
+    assert "PIP_RETRIES=8" in text and "PIP_DEFAULT_TIMEOUT=60" in text
+    for insecure in ("trusted-host", "--insecure", "verify=False", "chmod 777", "chmod -R"):
+        assert insecure not in text
+
+
+def test_secret_scripts_record_identity_and_never_use_root():
+    staging = (ROOT / "deploy" / "staging" / "init-staging-secrets.sh").read_text(encoding="utf-8")
+    production = (ROOT / "deploy" / "init-secrets.sh").read_text(encoding="utf-8")
+    for script in (staging, production):
+        assert "Refusing to use UID/GID 0" in script
+        assert "chmod 600" in script and "chmod 777" not in script and "chmod -R" not in script
+        assert "stat -c '%u:%g'" in script  # existing files with another owner are reported, not silently changed
+    assert "staging.ids.env" in staging and "STAGING-FAKE-NOT-A-RIOT-KEY" in staging and "read -r" not in staging
+    assert "RIFTLAB_UID=%s" in production
+    preflight_sh = (ROOT / "deploy" / "staging" / "preflight.sh").read_text(encoding="utf-8")
+    for expected in ("owned by ${uid}:${gid}", "mode 600", "image built for", "draftweaver-staging-workerdata",
+                     "preflight --role"):
+        assert expected in preflight_sh

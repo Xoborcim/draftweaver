@@ -119,3 +119,18 @@ Required before first deploy: install Docker Engine with Compose v2 and Tailscal
 | Provenance | `archive_import_batches` | `meta.source`, `generatedAt`, `coverage`, `cohortMethod`, `collection` | Future `meta_datasets` table with mandatory source, patch, regions, cohorts, queues, roles, sample size, collection window, refresh time and method; personal and population tables never mix |
 
 The recovered Draftweaver dataset is not imported into any server database.
+
+## Secret ownership model (0.5.0.dev2, after the first homelab run)
+
+The first Docker run on the homelab (dev1) failed: the image ran as UID 999 while the 0600 Compose secret files
+belonged to the host user (UID 1000), so `migrate` could not read `postgres_password`. Compose file secrets are bind
+mounts that keep the host owner and mode; their `uid`/`gid`/`mode` options do not apply outside Swarm.
+
+Fix (validation unchanged, nothing loosened): the init scripts record the non-root deployment user's numeric
+UID/GID (`staging.ids.env` for staging, `.env` for production). The image is built with those IDs, and the app
+containers run as them (`user:` in Compose; required values). `riftlab-server preflight --role …` runs automatically
+before `migrate`, `api` and `worker`, and `deploy/staging/preflight.sh` checks the host, the image and the volumes. They
+report ownership or mode mismatches, missing or forbidden secrets per role, and unwritable directories, with exact
+fixes and without revealing contents. PostgreSQL keeps the official image's root-then-`postgres` model. pip downloads
+now retry with bounded timeouts. Details, the trade-offs and the dev1 upgrade path are in
+[deploy/staging/README.md](../../deploy/staging/README.md).

@@ -62,3 +62,5 @@ deploy/staging/staging-secrets/
 deploy/staging/staging-backups/
 deploy/staging/reports/
 !deploy/staging/init-staging-secrets.sh
+deploy/staging/staging.ids.env
+deploy/.env.tmp
