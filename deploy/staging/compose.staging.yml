@@ -7,7 +7,7 @@ name: draftweaver-staging
 # Identity: app containers run as the deployment user that owns the 0600 secret files. init-staging-secrets.sh
 # records that user's numeric IDs in staging.ids.env; Compose refuses to start without them.
 x-server: &server
-  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.6.0-dev3}
+  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.7.0-dev1}
   build:
     context: ../..
     dockerfile: deploy/Dockerfile
@@ -108,15 +108,15 @@ services:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
 
-  tools:                                                  # one-off commands: fixtures, import dry runs
+  tools:                                                  # one-off commands: fixtures, import dry runs, operator auth CLI
     <<: *server
     container_name: draftweaver-staging-tools
     profiles: [tools]
     restart: "no"
     entrypoint: ["sh", "-c"]
     command: ["riftlab-server --help"]
-    secrets: [postgres_password]
-    networks: [backend]
+    secrets: [postgres_password]                        # never the token pepper or the Riot key
+    networks: [backend]                                   # reaches the API as http://api:8443 (m3-check)
     environment: *m2env
     volumes:
       - ${STAGING_BACKUP_DIR:-./staging-backups}:/backups

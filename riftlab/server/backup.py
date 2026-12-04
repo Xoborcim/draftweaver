@@ -43,7 +43,7 @@ import shutil
 import subprocess
 import tempfile
 
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 
@@ -55,6 +55,10 @@ COUNTED = ("archive_accounts", "archive_discoveries", "archive_raw_responses", "
            "archive_teammate_accounts", "archive_teammate_preferences", "archive_team_members",
            "archive_team_owner_preferences", "archive_official_rank_observations", "archive_import_batches",
            "job_queue")
+# M3 identity tables: counted when present (recovery points from 0.6.0 predate them). Rate-limit windows are transient.
+COUNTED_IF_PRESENT = ("auth_users", "auth_groups", "auth_memberships", "auth_invitations", "auth_devices",
+                      "auth_sessions", "auth_audit_events", "league_accounts", "league_account_names",
+                      "group_league_accounts", "league_account_links")
 RETENTION = {"daily": 14, "weekly": 8, "monthly": 6}
 NAME = re.compile(r"^(?P<env>[a-z0-9-]+)-(?P<stamp>\d{8}T\d{6}Z)$")
 SAFE_CONFIG = re.compile(r"^RIFTLAB_(?!.*(?:PASSWORD|SECRET|KEY|TOKEN|PEPPER))[A-Z0-9_]+$")
@@ -123,8 +127,9 @@ def _engine(url):
 
 def facts(connection):
     """Row counts, raw-response digest and migration revision, as seen by ``connection``'s snapshot."""
+    present = set(inspect(connection).get_table_names())
     counts = {name: connection.execute(select(func.count()).select_from(schema.metadata.tables[name])).scalar()
-              for name in COUNTED}
+              for name in COUNTED + tuple(name for name in COUNTED_IF_PRESENT if name in present)}
     raw = schema.raw_responses
     digest = hashlib.sha256()
     for match_id, kind, sha in connection.execute(select(raw.c.match_id, raw.c.kind, raw.c.sha256)

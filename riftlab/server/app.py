@@ -1,7 +1,8 @@
-"""Server API (M1). Exposes only unauthenticated health and readiness probes.
+"""Server API. Two minimal unauthenticated probes plus the M3 authenticated API (``api_v1``).
 
-No private application data is served until authentication exists (M3). There is no Riot passthrough of any kind:
-the API container never receives the Riot key.
+Anonymous callers learn only a status word from ``/v1/health`` and ``/v1/ready``: no version, no configuration and
+no private data. Everything else requires an application session (Tailscale is not authentication). There is no
+Riot passthrough of any kind: the API container never receives the Riot key.
 """
 
 from __future__ import annotations
@@ -21,22 +22,42 @@ from riftlab.server.logs import event
 log = logging.getLogger("riftlab.api")
 
 
-def create_server_app(config, database: Database | None = None):
+def create_server_app(config, database: Database | None = None, *, pepper: str | None = None, limiter=None,
+                      hasher=None):
+    from riftlab.server.api_v1 import BodyLimit, install
+    from riftlab.server.auth.groups import GroupService
+    from riftlab.server.auth.passwords import Hasher
+    from riftlab.server.auth.ratelimit import RateLimiter
+    from riftlab.server.auth.service import AuthService
+    from riftlab.server.auth.tokens import Digester
+    from riftlab.server.protected import ProtectedAnalytics
+
     database = database or Database(config.database_url)
+    digester = Digester(pepper or config.token_pepper())
+    limiter = limiter or RateLimiter(database, limits=config.rate_limits)
     app = FastAPI(title="RiftLab server", version=SERVER_VERSION, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.database = database
+    app.state.auth = AuthService(database, digester, hasher or Hasher(config.hash_concurrency), limiter,
+                                 access_ttl=config.access_ttl_seconds, refresh_ttl_days=config.refresh_ttl_days,
+                                 family_ttl_days=config.family_ttl_days)
+    app.state.groups = GroupService(database, digester)
+    app.state.analytics = ProtectedAnalytics(database, limiter, concurrency=config.analytics_concurrency)
 
     @app.middleware("http")
     async def security_headers(request, call_next):
         response = await call_next(request)
         response.headers["cache-control"] = "no-store"
         response.headers["x-content-type-options"] = "nosniff"
+        response.headers["referrer-policy"] = "no-referrer"
         return response
+
+    install(app, config, database, auth=app.state.auth, groups=app.state.groups, analytics=app.state.analytics)
+    app.add_middleware(BodyLimit)
 
     @app.get("/v1/health")
     def health():
         """Liveness: the process is up. Never touches private data."""
-        return {"status": "ok", "service": "riftlab-api", "version": SERVER_VERSION}
+        return {"status": "ok"}
 
     @app.get("/v1/ready")
     def ready():
@@ -51,16 +72,16 @@ def create_server_app(config, database: Database | None = None):
         except Exception as error:  # report, never leak details
             event(log, "readiness database check failed", logging.WARNING, error=type(error).__name__)
             checks["database"] = "unreachable"
-            return JSONResponse({"status": "not_ready", "checks": checks, "version": SERVER_VERSION}, status_code=503)
+            return JSONResponse({"status": "not_ready", "checks": checks}, status_code=503)
         revision, expected = migrate.current(database), migrate.head()
-        checks["migrations"] = "ok" if revision == expected else f"pending ({revision} → {expected})"
+        checks["migrations"] = "ok" if revision == expected else "pending"
         healthy &= revision == expected
         if beat is not None and beat.tzinfo is None:
             beat = beat.replace(tzinfo=utcnow().tzinfo)
         fresh = beat is not None and utcnow() - beat <= timedelta(seconds=config.worker_stale_seconds)
         checks["worker"] = "ok" if fresh else "stale" if beat else "absent"
         healthy &= fresh
-        return JSONResponse({"status": "ready" if healthy else "not_ready", "checks": checks, "version": SERVER_VERSION},
+        return JSONResponse({"status": "ready" if healthy else "not_ready", "checks": checks},
                             status_code=200 if healthy else 503)
 
     return app

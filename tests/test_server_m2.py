@@ -72,12 +72,12 @@ def test_s0001_database_upgrades_to_s0002_keeping_rows(kind, tmp_path, request):
             db.enqueue(connection, "ping", {"nonce": "kept"})
             db.insert_ignore(connection, schema.accounts, [{"puuid": "S" * 78, "region": "americas", "riot_id": "A#B",
                                                             "platform": "NA1", "resolved_at": 1.0}])
-        assert migrate.upgrade(db) == "s0002_central_archive"
+        assert migrate.upgrade(db) == migrate.head()  # s0002 and every later revision keep M1 rows
         names = set(inspect(db.engine).get_table_names())
         assert {table.name for table in schema.metadata.tables.values() if table.name in schema.M2_TABLES} <= names
         assert set(schema.M2_TABLES) <= names
         assert count(db, schema.jobs) == 1 and count(db, schema.accounts) == 1
-        assert migrate.upgrade(db) == "s0002_central_archive"  # idempotent
+        assert migrate.upgrade(db) == migrate.head()  # idempotent
     finally:
         db.dispose()
 
@@ -197,12 +197,36 @@ def test_private_desktop_data_never_reaches_the_server(database, source, tmp_pat
     assert "teammate_preferences.notes" in json.dumps(NOT_IMPORTED)
 
 
-def test_api_exposes_no_archive_or_analytics_routes_before_authentication(database):
+def test_api_serves_archive_and_analytics_only_to_authenticated_callers(database):
+    """M2 exposed no archive routes; since M3 they exist but every one of them requires a session."""
+    from fastapi.testclient import TestClient
     from riftlab.server.app import create_server_app
     cfg = ServerConfig(role="api", database_url=database.engine.url.render_as_string(hide_password=False),
                        secrets_dir=Path(tempfile.mkdtemp()), data_dir=Path(tempfile.gettempdir()))
-    paths = {route.path for route in create_server_app(cfg).routes if getattr(route, "methods", None)}
-    assert {path for path in paths if path.startswith("/v1")} == {"/v1/health", "/v1/ready"}
+    app = create_server_app(cfg, database, pepper="p" * 40)
+    public = {("GET", "/v1/health"), ("GET", "/v1/ready"), ("POST", "/v1/auth/login"), ("POST", "/v1/auth/register"),
+              ("POST", "/v1/auth/refresh")}
+    seen = set()
+    with TestClient(app) as client:
+        for route in _all_routes(app):
+            for method in route.methods - {"HEAD", "OPTIONS"}:
+                path = route.path.replace("{", "").replace("}", "")
+                seen.add(route.path)
+                status = client.request(method, path, json={}).status_code
+                if (method, route.path) in public:
+                    assert status in (200, 400, 503), (method, route.path)
+                else:
+                    assert status == 401, (method, route.path, status)
+    assert any("/accounts/{account_id}/overview" in path for path in seen)
+    assert not any("riot" in path or "raw" in path for path in seen)
+
+
+def _all_routes(app):
+    for route in app.routes:
+        if getattr(route, "methods", None):
+            yield route
+        for inner in getattr(getattr(route, "original_router", None), "routes", ()):
+            yield inner
 
 
 # ----------------------------------------------------------------------------------------------- parity

@@ -85,7 +85,7 @@ if wait_ready 240; then pass "stack ready after $((SECONDS - start)) s (cold sta
 log ""; log "## Database and API"
 check "postgres accepts connections" "${COMPOSE[@]}" exec -T postgres pg_isready -U riftlab_staging -d riftlab_staging
 [ "$(docker inspect -f '{{.State.ExitCode}}' draftweaver-staging-migrate 2>/dev/null)" = 0 ] && pass "migrate container exited 0" || fail "migrate container exited 0"
-[ "$(sql 'SELECT version_num FROM server_alembic_version' | tr -d '[:space:]')" = s0002_central_archive ] && pass "schema at s0002_central_archive" || fail "schema at s0002_central_archive"
+[ "$(sql 'SELECT version_num FROM server_alembic_version' | tr -d '[:space:]')" = s0003_auth ] && pass "schema at s0003_auth" || fail "schema at s0003_auth"
 [ "$(curl -s "$BASE/v1/health" | json 'd["status"]')" = ok ] && pass "GET /v1/health" || fail "GET /v1/health"
 ready=$(curl -s "$BASE/v1/ready")
 [ "$(echo "$ready" | json 'd["checks"]')" = "{'database': 'ok', 'migrations': 'ok', 'worker': 'ok'}" ] && pass "GET /v1/ready (database, migrations, worker)" || fail "GET /v1/ready" "$ready"
@@ -144,7 +144,7 @@ if ! echo "$envs" | grep -qF "$fake_key" && ! echo "$envs" | grep -qF "$db_pw"; 
 [ "$(docker network inspect draftweaver-staging-backend -f '{{.Internal}}')" = true ] && pass "backend network is internal" || fail "backend network is internal"
 egress=$(cli egress-check)
 [ "$(echo "$egress" | json 'd["egress_blocked"]')" = True ] && pass "worker cannot reach the internet or Riot" || fail "worker egress blocked" "$egress"
-for path in /v1/matches /v1/players /v1/riot/lol/match/v5/matches/NA1_1 /lol/match/v5/matches/NA1_1 /docs /openapi.json /v1/admin; do
+for path in /v1/matches /v1/players /v1/riot/lol/match/v5/matches/NA1_1 /lol/match/v5/matches/NA1_1 /docs /openapi.json /v1/admin; do  # M3 routes need a session (401); these do not exist
   code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE$path")
   [ "$code" = 404 ] || { fail "no private or proxy endpoint at $path" "HTTP $code"; continue; }
 done
@@ -236,6 +236,44 @@ for c in json.load(open(sys.argv[1]))['checks']:
 else
   fail "m2 acceptance run" "see reports/m2-acceptance-${STAMP}.json"
 fi
+
+log ""; log "## M3: authentication, authorization and friend groups (synthetic identities)"
+start=$SECONDS
+"${COMPOSE[@]}" run --rm -T tools "riftlab-server m3-check --base-url http://api:8443 --users ${M3_CONCURRENT_USERS:-6} --report /work/m3.json >/dev/null 2>&1; cat /work/m3.json" \
+  > "reports/m3-check-${STAMP}.json" 2>/dev/null
+m3_total=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['checks']))" "reports/m3-check-${STAMP}.json" 2>/dev/null)
+if [ -n "$m3_total" ]; then
+  while IFS=$'\t' read -r ok name detail; do
+    [ "$ok" = True ] && pass "m3: ${name}" || fail "m3: ${name}" "$detail"
+  done < <(python3 -c "
+import json, sys
+for c in json.load(open(sys.argv[1]))['checks']:
+    print(c['ok'], c['check'], c['detail'].replace('\t', ' '), sep='\t')" "reports/m3-check-${STAMP}.json")
+  log "m3 performance: $(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))['performance']))" "reports/m3-check-${STAMP}.json") (total $((SECONDS - start)) s)"
+  log "m3 analytics first-request seconds: $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['analytics_seconds'])" "reports/m3-check-${STAMP}.json")"
+else
+  fail "m3 check run" "see reports/m3-check-${STAMP}.json"
+fi
+api_logs=$("${COMPOSE[@]}" logs --no-color api 2>&1)
+if ! echo "$api_logs" | grep -qE 'rl[ari]_[A-Za-z0-9_-]{16}|Bearer rl[ari]_|"password"'; then
+  pass "API logs contain no tokens, invitation codes or password fields"; else fail "API logs contain no tokens"; fi
+[ "$(echo "$api_logs" | grep -c '"level": "ERROR"')" = 0 ] && pass "no error-level API log lines during M3 checks" || fail "API error log lines" "$(echo "$api_logs" | grep '"level": "ERROR"' | tail -3)"
+"${COMPOSE[@]}" exec -T api test -s /run/secrets/token_pepper && pass "API holds the token pepper" || fail "API holds the token pepper"
+"${COMPOSE[@]}" exec -T worker test ! -e /run/secrets/token_pepper && pass "worker has no token pepper" || fail "worker has no token pepper"
+pepper=$(cat staging-secrets/token_pepper)
+if [ -s staging-config/backup-public-key.asc ]; then
+  job=$(cli jobs enqueue backup --priority 8 | json 'd["id"]')
+  if cli jobs wait "$job" --state done --timeout 900 >/dev/null; then
+    point=$(cli jobs show "$job" | json 'd["result"]["recovery_point"]')
+    users=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['counts'].get('auth_users', 0))" "${BACKUP_HOST}/${point}/manifest.json" 2>/dev/null)
+    [ "$(cli backup verify "$point" | json 'd["ok"]')" = True ] && [ "${users:-0}" -gt 0 ] \
+      && pass "encrypted recovery point with auth state: ${point} (${users} users counted in manifest)" || fail "recovery point with auth state" "users: ${users}"
+    ! grep -rqsF "$pepper" "$BACKUP_HOST" && pass "token pepper absent from backup storage" || fail "token pepper absent from backup storage"
+  else fail "recovery point with auth state" "$(cli jobs show "$job" | head -c 400)"; fi
+else
+  fail "recovery point with auth state" "staging-config/backup-public-key.asc missing"
+fi
+log "api after M3 checks: $(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' draftweaver-staging-api)"
 
 log ""; log "## Resource measurements"
 log '```'

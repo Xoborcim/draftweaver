@@ -16,7 +16,7 @@ import stat
 
 from sqlalchemy.engine import URL, make_url
 
-ROLES = ("api", "worker", "cli")
+ROLES = ("api", "worker", "cli")  # "test" is accepted by token_pepper() for unit tests only
 SECRET_NAMES = {"riot_api_key", "postgres_password", "token_pepper"}
 
 
@@ -57,6 +57,15 @@ class ServerConfig:
     backup_public_key: Path | None = None  # OpenPGP public key (not a secret); the private key stays off-server
     import_dir: Path | None = None       # read-only directory with desktop archives to import
     work_dir: Path | None = None         # private scratch space (tmpfs or a 0700 directory) for plaintext dumps
+    # M3 authentication (docs/selfhosted/11-m3-design.md)
+    access_ttl_seconds: int = 900        # access tokens: 15 minutes
+    refresh_ttl_days: int = 30           # refresh tokens expire after 30 idle days
+    family_ttl_days: int = 90            # a login's rotation chain ends 90 days after login
+    hash_concurrency: int = 2            # concurrent Argon2id computations (64 MiB each)
+    analytics_concurrency: int = 2       # concurrent analytics computations (cache misses)
+    trusted_proxies: tuple = ()          # peers whose X-Forwarded-For/-Proto are honoured
+    require_https: bool = False          # reject requests a trusted proxy reports as plain HTTP
+    rate_limits: dict = field(default_factory=dict)  # staging overrides "bucket=count/seconds,..." (never loosened silently)
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -94,7 +103,15 @@ class ServerConfig:
                    test_jobs=_env("ENABLE_TEST_JOBS", "0") == "1", staging=_env("STAGING", "0") == "1",
                    environment=_env("ENVIRONMENT", "staging" if _env("STAGING", "0") == "1" else "development"),
                    backup_dir=_path("BACKUP_DIR"), backup_public_key=_path("BACKUP_PUBLIC_KEY"),
-                   import_dir=_path("IMPORT_DIR"), work_dir=_path("WORK_DIR"))
+                   import_dir=_path("IMPORT_DIR"), work_dir=_path("WORK_DIR"),
+                   access_ttl_seconds=_bounded("ACCESS_TTL_SECONDS", 900, 60, 3600),
+                   refresh_ttl_days=_bounded("REFRESH_TTL_DAYS", 30, 1, 90),
+                   family_ttl_days=_bounded("FAMILY_TTL_DAYS", 90, 1, 365),
+                   hash_concurrency=_bounded("AUTH_HASH_CONCURRENCY", 2, 1, 4),
+                   analytics_concurrency=_bounded("ANALYTICS_CONCURRENCY", 2, 1, 4),
+                   trusted_proxies=tuple(item.strip() for item in _env("TRUSTED_PROXIES", "").split(",") if item.strip()),
+                   require_https=_env("REQUIRE_HTTPS", "0") == "1",
+                   rate_limits=_rate_limits(_env("RATE_LIMITS", "")))
 
     @property
     def dialect(self):
@@ -109,10 +126,42 @@ class ServerConfig:
             raise ConfigError("Only the worker may read the Riot API key.")
         return read_secret(self.secrets_dir, "riot_api_key")
 
+    def token_pepper(self):
+        """HMAC key for token, invitation and client digests. The API holds it; the worker and tools never do."""
+        if self.role not in ("api", "test"):
+            raise ConfigError("Only the API may read the token pepper.")
+        value = read_secret(self.secrets_dir, "token_pepper", required=True)
+        if len(value) < 32:
+            raise ConfigError("Secret token_pepper must be at least 32 characters.")
+        return value
+
     def riot_key_configured(self):
         if self.role != "worker":
             return None
         return bool(read_secret(self.secrets_dir, "riot_api_key"))
+
+
+def _rate_limits(value):
+    """Parse ``bucket=count/seconds`` overrides. Unknown buckets and non-positive values are configuration errors."""
+    from riftlab.server.auth.ratelimit import LIMITS
+    result = {}
+    for item in filter(None, (part.strip() for part in value.split(","))):
+        try:
+            bucket, rest = item.split("=", 1)
+            count, seconds = (int(number) for number in rest.split("/", 1))
+        except ValueError:
+            raise ConfigError(f"RIFTLAB_RATE_LIMITS entry {item!r} must look like bucket=count/seconds.") from None
+        if bucket not in LIMITS or count < 1 or seconds < 1:
+            raise ConfigError(f"RIFTLAB_RATE_LIMITS entry {item!r} names an unknown bucket or a non-positive value.")
+        result[bucket] = (count, seconds)
+    return result
+
+
+def _bounded(name, default, low, high):
+    value = int(_env(name, str(default)))
+    if not low <= value <= high:
+        raise ConfigError(f"RIFTLAB_{name} must be between {low} and {high}.")
+    return value
 
 
 def read_secret(directory: Path, name: str, *, required=False):

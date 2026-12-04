@@ -94,6 +94,48 @@ def main(argv=None):
     wait.add_argument("--state", action="append", required=True)
     wait.add_argument("--timeout", type=float, default=60)
     job_commands.add_parser("list").add_argument("--limit", type=int, default=20)
+    auth = commands.add_parser("auth", help="Operator identity tasks (local only; never reachable over the API)")
+    auth_commands = auth.add_subparsers(dest="auth_command", required=True)
+    boot = auth_commands.add_parser("bootstrap", help="Create the first group and its admin (idempotent)")
+    boot.add_argument("--group", required=True)
+    boot.add_argument("--username", required=True)
+    boot.add_argument("--display-name")
+    boot.add_argument("--password-stdin", action="store_true", help="Read the password from standard input")
+    group = auth_commands.add_parser("create-group", help="Create another isolated group with an existing admin")
+    group.add_argument("--name", required=True)
+    group.add_argument("--admin", required=True)
+    reset = auth_commands.add_parser("reset-password", help="Operator-authorized reset (revokes every session)")
+    reset.add_argument("--username", required=True)
+    reset.add_argument("--password-stdin", action="store_true")
+    status = auth_commands.add_parser("set-user-status", help="Disable (revokes sessions) or re-enable a user")
+    status.add_argument("--username", required=True)
+    status.add_argument("--status", required=True, choices=["active", "disabled"])
+    recover = auth_commands.add_parser("recover-admin", help="Make an existing member a group admin (recovery)")
+    recover.add_argument("--group", required=True)
+    recover.add_argument("--username", required=True)
+    attach = auth_commands.add_parser("attach-account", help="Track an archive account in a group (local data only)")
+    attach.add_argument("--group", required=True)
+    attach.add_argument("--riot-id")
+    attach.add_argument("--puuid", help="Disambiguates Riot IDs; never printed")
+    attach.add_argument("--region", default="americas")
+    attach.add_argument("--platform", default="NA1")
+    attach.add_argument("--synthetic", action="store_true", help="Staging: an account without archive rows")
+    approve = auth_commands.add_parser("approve-request", help="Approve a group admin's account request")
+    approve.add_argument("--group", required=True)
+    approve.add_argument("--account", required=True)
+    approve.add_argument("--puuid")
+    approve.add_argument("--synthetic", action="store_true")
+    auth_commands.add_parser("refresh-names", help="Record Riot ID renames seen in the archive")
+    prune = auth_commands.add_parser("prune", help="Delete old sessions, audit events and rate-limit windows")
+    prune.add_argument("--audit-days", type=int, default=180)
+    prune.add_argument("--session-days", type=int, default=30)
+    auth_commands.add_parser("users", help="List users and memberships (no secrets)")
+    audit_log = auth_commands.add_parser("audit", help="Recent audit events (operator view)")
+    audit_log.add_argument("--limit", type=int, default=50)
+    m3 = commands.add_parser("m3-check", help="Run the M3 staging auth checks against the API (synthetic identities)")
+    m3.add_argument("--base-url", default="http://api:8443")
+    m3.add_argument("--report", type=Path)
+    m3.add_argument("--users", type=int, default=6, help="Concurrent synthetic users for the performance sample")
     args = parser.parse_args(argv)
 
     import os
@@ -309,6 +351,16 @@ def main(argv=None):
                     print(json.dumps(show(dict(job))))
                     return 0 if args.jobs_command != "wait" or job["state"] in args.state else 1
                 time.sleep(0.5)
+        if args.command == "auth":
+            return _auth(args, database)
+        if args.command == "m3-check":
+            from riftlab.server import m3check
+            report = m3check.run(database, args.base_url, users=args.users)
+            text_ = json.dumps(report, indent=1, default=str)
+            if args.report:
+                args.report.write_text(text_, encoding="utf-8")
+            print(text_)
+            return 0 if report["ok"] else 1
         if args.command == "secrets-check":
             from riftlab.server.config import SECRET_NAMES
             print(json.dumps({name: (config.secrets_dir / name).is_file() for name in sorted(SECRET_NAMES)}))
@@ -316,6 +368,54 @@ def main(argv=None):
     finally:
         database.dispose()
     return 1
+
+
+def _read_password(enabled):
+    if not enabled:
+        return None
+    value = sys.stdin.readline().rstrip("\r\n")
+    if not value:
+        raise SystemExit("No password on standard input.")
+    return value
+
+
+def _auth(args, database):
+    """Operator identity commands. Generated passwords are printed once to stdout and never logged."""
+    from riftlab.server.auth import operator
+    from riftlab.server.auth.passwords import Hasher
+    command = args.auth_command
+    try:
+        if command == "bootstrap":
+            result, generated = operator.bootstrap(database, group_name=args.group, username=args.username,
+                                                   display_name=args.display_name,
+                                                   password=_read_password(args.password_stdin), hasher=Hasher(1))
+        elif command == "reset-password":
+            result, generated = operator.reset_password(database, username=args.username,
+                                                        password=_read_password(args.password_stdin), hasher=Hasher(1))
+        else:
+            generated = None
+            result = {
+                "create-group": lambda: operator.create_group(database, name=args.name, admin_username=args.admin),
+                "set-user-status": lambda: operator.set_user_status(database, username=args.username, status=args.status),
+                "recover-admin": lambda: operator.recover_admin(database, group_ref=args.group, username=args.username),
+                "attach-account": lambda: operator.attach_account(
+                    database, group_ref=args.group, riot_id=args.riot_id, puuid=args.puuid, region=args.region,
+                    platform=args.platform, synthetic=args.synthetic),
+                "approve-request": lambda: operator.approve_request(database, group_ref=args.group,
+                                                                    account_ref=args.account, puuid=args.puuid,
+                                                                    synthetic=args.synthetic),
+                "refresh-names": lambda: operator.refresh_names(database),
+                "prune": lambda: operator.prune(database, audit_days=args.audit_days, session_days=args.session_days),
+                "users": lambda: operator.users(database),
+                "audit": lambda: operator.recent_audit(database, limit=args.limit),
+            }[command]()
+    except operator.OperatorError as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return error.exit_code
+    print(json.dumps(result, default=str))
+    if generated:
+        print(f"One-time password (shown once; change it at first login): {generated}")
+    return 0
 
 
 if __name__ == "__main__":

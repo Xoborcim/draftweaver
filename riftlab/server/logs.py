@@ -1,7 +1,7 @@
 """Structured JSON logging with sanitization.
 
 Every record is emitted as one JSON line. Messages and structured fields pass through ``sanitize``, which removes
-Riot API keys, bearer tokens, PUUID-like identifiers, database URL passwords and the values of fields whose names
+Riot API keys, bearer tokens, RiftLab access/refresh/invitation tokens, RiftLab access/refresh/invitation tokens, PUUID-like identifiers, database URL passwords and the values of fields whose names
 suggest secrets. Logs therefore never carry credentials or persistent player identifiers.
 """
 
@@ -19,6 +19,7 @@ PATTERNS = (
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer [token]"),
     (re.compile(r"(?i)(x-riot-token\s*[:=]\s*)\S+"), r"\1[riot-key]"),
     (re.compile(r"(postgres(?:ql)?(?:\+\w+)?://[^:/@\s]+:)[^@\s]+@"), r"\1[password]@"),
+    (re.compile(r"rl[ari]_[A-Za-z0-9_-]{8,}"), "[riftlab-token]"),
     (re.compile(r"\b[A-Za-z0-9_-]{78}\b"), "[puuid]"),
 )
 

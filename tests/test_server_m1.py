@@ -40,13 +40,13 @@ def config(db, role="worker", secrets=None, **extra):
 # ---------------------------------------------------------------------------------------------- migrations
 
 def test_migrations_reach_head_and_match_declared_schema(database):
-    assert migrate.current(database) == migrate.head() == "s0002_central_archive"
+    assert migrate.current(database) == migrate.head() == "s0003_auth"
     with database.read() as connection:
         context = MigrationContext.configure(connection, opts={
             "compare_type": False, "include_name": lambda name, kind, _parent: name != "server_alembic_version"})
         diff = compare_metadata(context, schema.metadata)
     assert diff == []  # a schema change without a migration fails here
-    assert migrate.upgrade(database) == "s0002_central_archive"  # idempotent
+    assert migrate.upgrade(database) == "s0003_auth"  # idempotent
 
 
 # ------------------------------------------------------------------------------------------- dialect ops
@@ -161,7 +161,7 @@ def test_worker_run_loop_stops_cleanly(database):
 # --------------------------------------------------------------------------------------------------- API
 
 def test_api_health_readiness_and_no_private_routes(database):
-    app = create_server_app(config(database, role="api"), database)
+    app = create_server_app(config(database, role="api"), database, pepper="p" * 40)
     with TestClient(app) as client:
         assert client.get("/v1/health").json()["status"] == "ok"
         not_ready = client.get("/v1/ready")
@@ -169,8 +169,8 @@ def test_api_health_readiness_and_no_private_routes(database):
         Worker(config(database), database).heartbeat()
         ready = client.get("/v1/ready")
         assert ready.status_code == 200 and ready.json()["checks"] == {"database": "ok", "migrations": "ok", "worker": "ok"}
-        routes = {route.path for route in app.routes}
-        assert routes <= {"/v1/health", "/v1/ready"}  # nothing private and no Riot passthrough before authentication
+        assert client.get("/v1/health").json() == {"status": "ok"}  # M3: probes reveal no version or server details
+        # Private routes exist since M3 but require a session (tests/test_server_m3.py); there is no Riot passthrough.
         for path in ("/v1/matches", "/v1/riot/lol/match/v5/matches/NA1_1", "/docs", "/openapi.json"):
             assert client.get(path).status_code == 404
 
@@ -619,7 +619,7 @@ def test_dev3_scripts_check_tmpfs_and_backups():
     smoke = (ROOT / "deploy" / "staging" / "smoke-test.sh").read_text(encoding="utf-8")
     assert "tools /work tmpfs owned by" in smoke and "worker /backups bind mount writable" in smoke
     env = (ROOT / "deploy" / "staging" / "staging.env").read_text(encoding="utf-8")
-    assert "STAGING_IMAGE_TAG=0.6.0-dev3" in env
+    assert "STAGING_IMAGE_TAG=0.7.0-dev1" in env  # current staging image (M3)
     for path in (STAGING_COMPOSE, PRODUCTION_COMPOSE, ROOT / "deploy" / "Dockerfile"):
         text = path.read_text(encoding="utf-8")
         assert "mode=1777" not in text and "mode=0777" not in text and "chmod 777" not in text

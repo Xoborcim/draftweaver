@@ -281,3 +281,156 @@ M2_TABLES = ("archive_scans", "archive_scan_pages", "archive_teammate_accounts",
              "derived_player_accounts", "derived_analytics_cache")
 Index("ix_archive_resources_status", resources.c.kind, resources.c.status, resources.c.match_id)
 Index("ix_archive_discoveries_ordinal", discoveries.c.puuid, discoveries.c.region, discoveries.c.ordinal)
+
+# === M3: identity, sessions, groups, League account associations, audit ========================================
+# Secrets never appear here: passwords are Argon2id hashes, tokens and invitation codes are HMAC-SHA-256 digests keyed
+# by the API's token_pepper secret (which is not in the database or its backups). Public ids are random and are the
+# only identifiers the API exposes. See docs/selfhosted/11-m3-design.md.
+
+def _id():
+    return Column("id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+
+
+def _ref(name, target, *, nullable=False):
+    return Column(name, BigInteger().with_variant(Integer, "sqlite"), nullable=nullable)
+
+
+def _when(name, *, nullable=True):
+    return Column(name, DateTime(timezone=True), nullable=nullable)
+
+
+auth_users = Table(
+    "auth_users", metadata, _id(),
+    Column("public_id", String(32), nullable=False, unique=True),
+    Column("username", String(32), nullable=False, unique=True),          # lower-case, [a-z0-9_.-]{3,32}
+    Column("display_name", String(48), nullable=False),
+    Column("password_hash", String(200), nullable=False),                 # Argon2id encoded hash
+    Column("must_change_password", Boolean, nullable=False, server_default=text("false")),
+    Column("status", String(16), nullable=False),                         # active | disabled
+    Column("created_via", String(16), nullable=False),                    # bootstrap | invitation | operator
+    _when("password_changed_at", nullable=False), _when("created_at", nullable=False), _when("updated_at", nullable=False),
+)
+auth_groups = Table(
+    "auth_groups", metadata, _id(),
+    Column("public_id", String(32), nullable=False, unique=True),
+    Column("name", String(48), nullable=False),
+    Column("settings", JSON, nullable=False),
+    Column("status", String(16), nullable=False),                         # active | archived
+    _when("created_at", nullable=False), _when("updated_at", nullable=False),
+)
+auth_memberships = Table(
+    "auth_memberships", metadata,
+    _ref("group_id", "auth_groups"), _ref("user_id", "auth_users"),
+    Column("role", String(16), nullable=False),                           # admin | member
+    Column("status", String(16), nullable=False),                         # active | suspended | removed
+    _ref("invited_by", "auth_users", nullable=True),
+    _when("created_at", nullable=False), _when("updated_at", nullable=False),
+    PrimaryKeyConstraint("group_id", "user_id"),
+    ForeignKeyConstraint(["group_id"], ["auth_groups.id"]), ForeignKeyConstraint(["user_id"], ["auth_users.id"]),
+    ForeignKeyConstraint(["invited_by"], ["auth_users.id"]),
+)
+Index("ix_auth_memberships_user", auth_memberships.c.user_id, auth_memberships.c.status)
+auth_invitations = Table(
+    "auth_invitations", metadata, _id(),
+    Column("public_id", String(32), nullable=False, unique=True),
+    _ref("group_id", "auth_groups"),
+    Column("token_hash", String(64), nullable=False, unique=True),
+    Column("role", String(16), nullable=False),                           # always member (no escalation by invitation)
+    Column("label", String(48), nullable=True),
+    _ref("created_by", "auth_users"), _when("created_at", nullable=False), _when("expires_at", nullable=False),
+    _when("redeemed_at"), _ref("redeemed_by", "auth_users", nullable=True),
+    _when("revoked_at"), _ref("revoked_by", "auth_users", nullable=True),
+    ForeignKeyConstraint(["group_id"], ["auth_groups.id"]), ForeignKeyConstraint(["created_by"], ["auth_users.id"]),
+    ForeignKeyConstraint(["redeemed_by"], ["auth_users.id"]), ForeignKeyConstraint(["revoked_by"], ["auth_users.id"]),
+)
+Index("ix_auth_invitations_group", auth_invitations.c.group_id, auth_invitations.c.created_at)
+auth_devices = Table(
+    "auth_devices", metadata, _id(),
+    Column("public_id", String(32), nullable=False, unique=True),
+    _ref("user_id", "auth_users"),
+    Column("label", String(48), nullable=False), Column("platform", String(16), nullable=False),
+    _when("created_at", nullable=False), _when("last_seen_at", nullable=False),
+    _when("revoked_at"), Column("revoke_reason", String(32), nullable=True),
+    ForeignKeyConstraint(["user_id"], ["auth_users.id"]),
+)
+Index("ix_auth_devices_user", auth_devices.c.user_id)
+auth_sessions = Table(  # one row per issued access/refresh pair; family_id links a rotation chain
+    "auth_sessions", metadata, _id(),
+    _ref("user_id", "auth_users"), _ref("device_id", "auth_devices"),
+    Column("family_id", String(32), nullable=False),
+    Column("access_hash", String(64), nullable=False, unique=True),
+    Column("refresh_hash", String(64), nullable=False, unique=True),
+    _when("access_expires_at", nullable=False), _when("refresh_expires_at", nullable=False),
+    _when("family_expires_at", nullable=False), _when("created_at", nullable=False), _when("last_seen_at", nullable=False),
+    _when("rotated_at"), _when("revoked_at"), Column("revoke_reason", String(32), nullable=True),
+    ForeignKeyConstraint(["user_id"], ["auth_users.id"]), ForeignKeyConstraint(["device_id"], ["auth_devices.id"]),
+)
+Index("ix_auth_sessions_family", auth_sessions.c.family_id)
+Index("ix_auth_sessions_user", auth_sessions.c.user_id, auth_sessions.c.revoked_at)
+auth_rate_limits = Table(
+    "auth_rate_limits", metadata,
+    Column("bucket", String(24), nullable=False), Column("key_hash", String(64), nullable=False),
+    Column("window_start", BigInteger, nullable=False), Column("count", Integer, nullable=False),
+    PrimaryKeyConstraint("bucket", "key_hash", "window_start"),
+)
+auth_audit_events = Table(
+    "auth_audit_events", metadata, _id(),
+    _when("at", nullable=False),
+    Column("event", String(40), nullable=False), Column("outcome", String(16), nullable=False),
+    _ref("actor_user_id", "auth_users", nullable=True), _ref("group_id", "auth_groups", nullable=True),
+    Column("target_kind", String(24), nullable=True), Column("target_ref", String(32), nullable=True),
+    Column("client_ref", String(12), nullable=True),
+    Column("details", JSON, nullable=True),
+)
+Index("ix_auth_audit_events_at", auth_audit_events.c.at)
+Index("ix_auth_audit_events_group", auth_audit_events.c.group_id, auth_audit_events.c.at)
+league_accounts = Table(  # API registry of League accounts; (puuid, region) refers to archive_accounts logically
+    "league_accounts", metadata, _id(),
+    Column("public_id", String(32), nullable=False, unique=True),
+    Column("puuid", String(100), nullable=True),                          # NULL while only requested by Riot ID
+    Column("region", String(16), nullable=False), Column("platform", String(16), nullable=False),
+    Column("riot_id", String(100), nullable=False),
+    Column("source", String(16), nullable=False),                         # archive | synthetic | requested
+    _when("created_at", nullable=False), _when("updated_at", nullable=False),
+    UniqueConstraint("puuid", "region", name="uq_league_accounts_puuid_region"),
+)
+league_account_names = Table(  # every Riot ID the registry has seen for an account (renames)
+    "league_account_names", metadata,
+    _ref("account_id", "league_accounts"), Column("riot_id", String(100), nullable=False),
+    _when("first_seen_at", nullable=False), _when("last_seen_at", nullable=False),
+    PrimaryKeyConstraint("account_id", "riot_id"),
+    ForeignKeyConstraint(["account_id"], ["league_accounts.id"]),
+)
+group_league_accounts = Table(  # per-group grant: requested by a group admin, tracked after operator approval
+    "group_league_accounts", metadata,
+    _ref("group_id", "auth_groups"), _ref("account_id", "league_accounts"),
+    Column("status", String(16), nullable=False),                         # requested | tracked | removed
+    Column("withheld", Boolean, nullable=False, server_default=text("false")),  # verified owner hid it from the group
+    _ref("requested_by", "auth_users", nullable=True),
+    _when("tracked_at"), _when("created_at", nullable=False), _when("updated_at", nullable=False),
+    PrimaryKeyConstraint("group_id", "account_id"),
+    ForeignKeyConstraint(["group_id"], ["auth_groups.id"]), ForeignKeyConstraint(["account_id"], ["league_accounts.id"]),
+    ForeignKeyConstraint(["requested_by"], ["auth_users.id"]),
+)
+league_account_links = Table(  # user <-> account ownership claims and verifications, kept as history
+    "league_account_links", metadata, _id(),
+    Column("public_id", String(32), nullable=False, unique=True),
+    _ref("account_id", "league_accounts"), _ref("user_id", "auth_users"), _ref("group_id", "auth_groups"),
+    Column("status", String(16), nullable=False),                         # claimed | verified | ended
+    Column("is_main", Boolean, nullable=False, server_default=text("false")),
+    _when("created_at", nullable=False), _when("verified_at"), _ref("verified_by", "auth_users", nullable=True),
+    _when("ended_at"), Column("end_reason", String(32), nullable=True),
+    ForeignKeyConstraint(["account_id"], ["league_accounts.id"]), ForeignKeyConstraint(["user_id"], ["auth_users.id"]),
+    ForeignKeyConstraint(["group_id"], ["auth_groups.id"]), ForeignKeyConstraint(["verified_by"], ["auth_users.id"]),
+)
+Index("ix_league_account_links_account", league_account_links.c.account_id, league_account_links.c.status)
+Index("ix_league_account_links_user", league_account_links.c.user_id, league_account_links.c.status)
+# At most one verified owner per account and one main account per user (partial unique indexes on both engines).
+Index("uq_league_account_links_verified", league_account_links.c.account_id, unique=True,
+      postgresql_where=text("status = 'verified'"), sqlite_where=text("status = 'verified'"))
+Index("uq_league_account_links_main", league_account_links.c.user_id, unique=True,
+      postgresql_where=text("is_main AND status <> 'ended'"), sqlite_where=text("is_main AND status <> 'ended'"))
+
+M3_TABLES = ("auth_users", "auth_groups", "auth_memberships", "auth_invitations", "auth_devices", "auth_sessions",
+             "auth_rate_limits", "auth_audit_events", "league_accounts", "league_account_names",
+             "group_league_accounts", "league_account_links")

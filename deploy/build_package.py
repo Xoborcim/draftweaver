@@ -39,6 +39,8 @@ AUDIT = {
     "PUUID-like literal": re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{78}(?![A-Za-z0-9_-])"),
     "private key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----"),
     "player key": re.compile(r"\bpl-[0-9a-f]{24}\b"),
+    "RiftLab token": re.compile(r"\brl[ari]_[A-Za-z0-9_-]{43}\b"),
+    "password hash": re.compile(r"\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]{16,}"),
 }
 # Test-only fake values that the audit must not flag (they appear in sanitizer code and are not real secrets).
 ALLOWED_MATCHES = {"RGAPI-11111111-2222-3333-4444-555555555555"}
