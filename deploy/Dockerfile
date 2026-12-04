@@ -30,8 +30,12 @@ RUN test "${RIFTLAB_UID}" -gt 0 && test "${RIFTLAB_GID}" -gt 0 \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY riftlab ./riftlab
-RUN rm -rf riftlab/node_modules riftlab/dist riftlab/ui \
-    && for attempt in 1 2 3; do pip install ".[server]" && break; echo "pip install failed (attempt ${attempt}); retrying" >&2; sleep $((attempt * 15)); done \
+# The BuildKit cache mount (never part of the image) keeps every completely downloaded wheel across attempts and
+# builds, so a link that intermittently corrupts large TLS transfers (rejected by TLS, never installed) still makes
+# progress instead of restarting all downloads. Wheels are still verified by pip; TLS verification stays enabled.
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    rm -rf riftlab/node_modules riftlab/dist riftlab/ui \
+    && for attempt in 1 2 3 4 5 6; do env -u PIP_NO_CACHE_DIR pip install --cache-dir /root/.cache/pip ".[server]" && break; echo "pip install failed (attempt ${attempt}); retrying" >&2; sleep $((attempt * 10)); done \
     && pip show riftlab >/dev/null \
     && install -d -o "${RIFTLAB_UID}" -g "${RIFTLAB_GID}" -m 0750 /data /backups /work
 USER ${RIFTLAB_UID}:${RIFTLAB_GID}
