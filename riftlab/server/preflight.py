@@ -34,6 +34,15 @@ WRITABLE_DIRS = {
     "worker": ["/tmp", "/data"],
     "tools": ["/tmp", "/work"],
 }
+# Checked only when the path is a mount point in this container (staging bind-mounts /backups into the worker;
+# production does not mount it yet, and the read-only root filesystem makes the unmounted image directory unwritable).
+MOUNTED_WRITABLE_DIRS = {
+    "worker": ["/backups"],
+}
+# tmpfs mounts that must be owned by the runtime user; Docker creates them root-owned unless uid/gid/mode are set.
+TMPFS_DIRS = {"/work"}
+# Shared scratch directories that are legitimately world-writable with the sticky bit (Docker's tmpfs default 1777).
+SHARED_TMP_DIRS = {"/tmp"}
 
 
 @dataclass(frozen=True)
@@ -51,6 +60,8 @@ class DirFacts:
     exists: bool
     uid: int | None = None
     writable: bool | None = None
+    mode: int | None = None
+    gid: int | None = None
 
 
 def evaluate(role, uid, gid, secrets: dict, dirs: dict):
@@ -80,13 +91,24 @@ def evaluate(role, uid, gid, secrets: dict, dirs: dict):
     for name in sorted(FORBIDDEN_SECRETS[role]):
         if (secrets.get(name) or FileFacts(False)).exists:
             problems.append(f"Secret {name} must not be mounted into the {role} container.")
-    for path in WRITABLE_DIRS[role]:
+    mounted = [path for path in MOUNTED_WRITABLE_DIRS.get(role, []) if path in dirs]
+    for path in WRITABLE_DIRS[role] + mounted:
         facts = dirs.get(path) or DirFacts(False)
         if not facts.exists:
             problems.append(f"Directory {path} is missing.")
-        elif not facts.writable:
-            problems.append(f"Directory {path} is not writable by UID {uid} (owned by UID {facts.uid}). For an "
-                            f"existing named volume created by an older image, recreate it or chown it to UID {uid}.")
+            continue
+        if not facts.writable:
+            if path in TMPFS_DIRS:
+                problems.append(f"Directory {path} is not writable by UID {uid} (owned by UID {facts.uid}). It is a "
+                                f"tmpfs mount, which Docker creates root-owned: give it explicit options in Compose, "
+                                f"e.g. \"{path}:size=512m,uid=${{RIFTLAB_UID}},gid=${{RIFTLAB_GID}},mode=0750\".")
+            else:
+                problems.append(f"Directory {path} is not writable by UID {uid} (owned by UID {facts.uid}). For an "
+                                f"existing named volume created by an older image, recreate it or chown it to UID "
+                                f"{uid}; for a host directory, chown it to {uid}:{gid}.")
+        if path not in SHARED_TMP_DIRS and facts.mode is not None and facts.mode & 0o002:
+            problems.append(f"Directory {path} is world-writable (mode {facts.mode:04o}); it must be owned by UID "
+                            f"{uid} and not writable by others (0750 or 0700).")
     return problems
 
 
@@ -114,7 +136,8 @@ def _dir_facts(path: Path):
         writable = True
     except OSError:
         writable = False
-    return DirFacts(True, path.stat().st_uid, writable)
+    info = path.stat()
+    return DirFacts(True, info.st_uid, writable, stat.S_IMODE(info.st_mode), info.st_gid)
 
 
 def collect(role, secrets_dir: Path):
@@ -123,6 +146,8 @@ def collect(role, secrets_dir: Path):
     names = ROLE_SECRETS.get(role, set()) | FORBIDDEN_SECRETS.get(role, set())
     secrets = {name: _file_facts(Path(secrets_dir) / name) for name in names}
     dirs = {path: _dir_facts(Path(path)) for path in WRITABLE_DIRS.get(role, [])}
+    dirs.update({path: _dir_facts(Path(path)) for path in MOUNTED_WRITABLE_DIRS.get(role, [])
+                 if os.path.ismount(path)})
     return {"uid": os.getuid(), "gid": os.getgid(), "secrets": secrets, "dirs": dirs}
 
 
@@ -134,4 +159,7 @@ def run(role, secrets_dir: Path):
     return {"role": role, "uid": facts["uid"], "gid": facts["gid"], "ok": not problems, "problems": problems,
             "secrets": {name: {"present": f.exists, "owner": f"{f.uid}:{f.gid}" if f.exists else None,
                                "mode": f"{f.mode:04o}" if f.mode is not None else None}
-                        for name, f in facts["secrets"].items()}}
+                        for name, f in facts["secrets"].items()},
+            "dirs": {path: {"owner": f"{d.uid}:{d.gid}" if d.exists else None,
+                            "mode": f"{d.mode:04o}" if d.mode is not None else None, "writable": d.writable}
+                     for path, d in facts["dirs"].items()}}

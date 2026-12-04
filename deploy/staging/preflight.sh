@@ -50,6 +50,13 @@ backup_mode=${backups##* }
   && ok "staging-backups/ owned by ${uid}:${gid}, not world-writable" \
   || bad "staging-backups/ owned by ${uid}:${gid}, not world-writable (found ${backups})" "sudo chown ${uid}:${gid} staging-backups && chmod 750 staging-backups"
 [ -w reports ] && ok "reports/ writable" || bad "reports/ writable" "mkdir -p reports"
+# tmpfs mounts are created root-owned on Linux unless Compose passes uid/gid/mode; check the rendered configuration.
+want_work="/work:size=512m,uid=${uid},gid=${gid},mode=0750"
+if "${COMPOSE[@]}" --profile tools config 2>/dev/null | grep -qF -- "$want_work"; then
+  ok "tools /work tmpfs configured for ${uid}:${gid}, mode 0750"
+else
+  bad "tools /work tmpfs configured as ${want_work}" "use the dev3 compose.staging.yml (tools tmpfs needs uid/gid/mode options)"
+fi
 
 [ "${1:-}" = "--host-only" ] && { echo "preflight: ${OK} ok, ${BAD} failed (host only)"; [ "$BAD" = 0 ]; exit; }
 

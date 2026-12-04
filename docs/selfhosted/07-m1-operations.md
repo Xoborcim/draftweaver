@@ -134,3 +134,34 @@ report ownership or mode mismatches, missing or forbidden secrets per role, and 
 fixes and without revealing contents. PostgreSQL keeps the official image's root-then-`postgres` model. pip downloads
 now retry with bounded timeouts. Details, the trade-offs and the dev1 upgrade path are in
 [deploy/staging/README.md](../../deploy/staging/README.md).
+
+## Container filesystem ownership audit (0.5.0.dev3)
+
+dev2 passed every secret check on the homelab but the tools container's `/work` tmpfs was mounted root-owned
+(Docker creates tmpfs mounts as root unless `uid`/`gid`/`mode` are passed), hiding the image's `/work`. dev3 mounts it
+as `/work:size=512m,uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0750`. Every path below was then audited in both
+`deploy/staging/compose.staging.yml` and `deploy/compose.yml`. "App UID" means `RIFTLAB_UID:RIFTLAB_GID`, the
+deployment user. All app containers run with `read_only: true`, `cap_drop: [ALL]` and `no-new-privileges`.
+
+| Path | Services | Runtime UID/GID | Expected owner / mode | Created by | Hides image dir? | dev2 state |
+| --- | --- | --- | --- | --- | --- | --- |
+| `/run/secrets/*` | migrate, api, worker, tools (per role) | App UID | App UID, 0600 (dir on host 0700) | Host (init script), bind mount | n/a | Correct; reuse |
+| `/tmp` | migrate, api, worker, tools | App UID | root, 1777 (sticky, shared scratch) | Docker tmpfs | Yes (empty in image) | Ephemeral |
+| `/work` | tools | App UID | App UID, 0750 | Docker tmpfs with `uid`/`gid`/`mode` (**fixed in dev3**) | Yes (image: App UID 0750) | Ephemeral |
+| `/data` | worker | App UID | App UID, 0750 | Docker named volume, populated from the image directory on first use | Yes; ownership copied from image | Created by dev2 image as App UID; reuse |
+| `/backups` | worker (staging bind) | App UID | App UID, 0750, never world-writable | Host (`init-staging-secrets.sh`) | Yes | Correct; reuse |
+| `/var/lib/postgresql/data` | postgres | `postgres` (image) | `postgres`, 0700 | Docker named volume, initialized by the official image | Yes | Reusable with the same `staging-secrets/` |
+| `/app` (WORKDIR, HOME) | all app services | App UID | root, read-only | Image | No | Nothing writes here: bytecode disabled (`PYTHONDONTWRITEBYTECODE`), no caches at runtime |
+| `/backups`, `/work` (image dirs, not mounted) | production worker / api | App UID | App UID 0750 but on the read-only root | Image | — | Unused until M2; preflight checks `/backups` only when it is a mount |
+| `reports/`, `staging-backups/` (host) | smoke test, preflight | Host user | Deployment user | Host | — | Correct |
+
+Other findings: migrations need no writable directory (Alembic runs from the installed package; SQLite fixtures in the
+tools container write to `/work`, SQLite temp files fall back to `/tmp`). Production has no tools service and no
+tmpfs besides `/tmp`, so the `/work` defect affected staging only. Imports, exports and reports inside containers
+go to `/work` (tools) or are returned to the host by `cat`; nothing writes to a cache directory.
+
+New checks: host preflight verifies the rendered Compose `/work` tmpfs options for the recorded UID/GID; container
+preflight rejects world-writable private directories (`/work`, `/data`, `/backups`), explains root-owned tmpfs mounts
+and checks `/backups` when mounted; the smoke test verifies `/work` ownership and mode and `/backups` writability.
+A regression test fails if any future tmpfs or volume in either Compose file is not owned by the runtime user or not
+covered by preflight.

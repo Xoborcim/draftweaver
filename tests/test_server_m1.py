@@ -520,3 +520,126 @@ def test_secret_scripts_record_identity_and_never_use_root():
     for expected in ("owned by ${uid}:${gid}", "mode 600", "image built for", "draftweaver-staging-workerdata",
                      "preflight --role"):
         assert expected in preflight_sh
+
+
+# ------------------------------------------------------------------- tmpfs and mount ownership (dev3)
+
+import re
+
+STAGING_COMPOSE = ROOT / "deploy" / "staging" / "compose.staging.yml"
+PRODUCTION_COMPOSE = ROOT / "deploy" / "compose.yml"
+
+
+def interpolate(text, env):
+    """Minimal Compose interpolation: ${VAR}, ${VAR:-default}, ${VAR:?error}. Raises on a missing required value."""
+    def substitute(match):
+        name, op, arg = match.group(1), match.group(2), match.group(3)
+        value = env.get(name)
+        if value:
+            return value
+        if op == ":?":
+            raise KeyError(f"{name}: {arg}")
+        if op == ":-":
+            return arg
+        return ""
+    return re.sub(r"\$\{([A-Z_][A-Z0-9_]*)(?:(:\?|:-)([^}]*))?\}", substitute, text)
+
+
+def rendered(path, uid, gid):
+    env = {"RIFTLAB_UID": str(uid), "RIFTLAB_GID": str(gid), "RIFTLAB_BIND": "100.64.0.1"}
+    return yaml.safe_load(interpolate(path.read_text(encoding="utf-8"), env))
+
+
+def tmpfs_entries(service):
+    value = service.get("tmpfs", [])
+    return [value] if isinstance(value, str) else list(value)
+
+
+@pytest.mark.parametrize("uid,gid", [(1000, 1000), (1001, 1002), (2001, 2001), (65534, 65534)])
+def test_tools_work_tmpfs_is_owned_by_configured_identity(uid, gid):
+    compose = rendered(STAGING_COMPOSE, uid, gid)
+    tools = compose["services"]["tools"]
+    assert tmpfs_entries(tools) == ["/tmp", f"/work:size=512m,uid={uid},gid={gid},mode=0750"]
+    assert tools["user"] == f"{uid}:{gid}"
+    assert {k: str(v) for k, v in tools["build"]["args"].items()} == {"RIFTLAB_UID": str(uid), "RIFTLAB_GID": str(gid)}
+
+
+def test_tmpfs_ownership_uses_variables_not_hardcoded_ids():
+    raw = yaml.safe_load(STAGING_COMPOSE.read_text(encoding="utf-8"))
+    work = [entry for entry in tmpfs_entries(raw["services"]["tools"]) if entry.startswith("/work")]
+    assert work == ["/work:size=512m,uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0750"]
+    assert "uid=1000" not in STAGING_COMPOSE.read_text(encoding="utf-8")
+    with pytest.raises(KeyError, match="RIFTLAB_UID"):
+        interpolate(STAGING_COMPOSE.read_text(encoding="utf-8"), {"RIFTLAB_GID": "1000"})
+
+
+@pytest.mark.parametrize("path", [STAGING_COMPOSE, PRODUCTION_COMPOSE])
+def test_every_writable_mount_is_owned_by_runtime_user_and_checked(path):
+    """Audit guard: a new tmpfs or volume must be owned by the runtime user and covered by preflight."""
+    compose = rendered(path, 2001, 2002)
+    role_of = {"migrate": "migrate", "api": "api", "worker": "worker", "tools": "tools"}
+    for name, service in compose["services"].items():
+        if name == "postgres":
+            assert service["volumes"] == ["pgdata:/var/lib/postgresql/data"]  # owned by the image's postgres user
+            assert not tmpfs_entries(service)
+            continue
+        role = role_of[name]
+        assert service["user"] == "2001:2002" and service["read_only"] is True and service["cap_drop"] == ["ALL"]
+        checked = set(pf.WRITABLE_DIRS[role]) | set(pf.MOUNTED_WRITABLE_DIRS.get(role, []))
+        for entry in tmpfs_entries(service):
+            target, _, options = entry.partition(":")
+            assert target in checked, (name, target)
+            if target in pf.SHARED_TMP_DIRS:
+                continue  # Docker default 1777 (sticky): shared scratch space
+            opts = dict(item.split("=", 1) for item in options.split(",") if "=" in item)
+            assert opts.get("uid") == "2001" and opts.get("gid") == "2002" and opts.get("mode") == "0750", entry
+        for volume in service.get("volumes", []):
+            target = volume.split(":")[1]
+            assert target in checked, (name, target)
+            assert not volume.endswith(":ro") or target not in checked
+
+
+def test_preflight_explains_root_owned_tmpfs():
+    dirs = {"/tmp": writable(1000), "/work": pf.DirFacts(True, 0, False, 0o755, 0)}
+    problems = pf.evaluate("tools", 1000, 1000, {"postgres_password": secret()}, dirs)
+    assert len(problems) == 1
+    assert "/work is not writable by UID 1000 (owned by UID 0)" in problems[0]
+    assert "tmpfs" in problems[0] and "uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0750" in problems[0]
+
+
+@pytest.mark.parametrize("uid", [1000, 1001, 4242])
+def test_preflight_accepts_tmpfs_owned_by_custom_identity(uid):
+    dirs = {"/tmp": pf.DirFacts(True, 0, True, 0o1777, 0), "/work": pf.DirFacts(True, uid, True, 0o750, uid)}
+    assert pf.evaluate("tools", uid, uid, {"postgres_password": secret(uid, uid)}, dirs) == []
+
+
+def test_preflight_rejects_world_writable_private_directories():
+    for role, path in (("tools", "/work"), ("worker", "/data"), ("worker", "/backups")):
+        dirs = {p: writable(1000) for p in pf.WRITABLE_DIRS[role]}
+        dirs[path] = pf.DirFacts(True, 1000, True, 0o777, 1000)
+        secrets = {name: secret() for name in pf.ROLE_SECRETS[role]}
+        problems = pf.evaluate(role, 1000, 1000, secrets, dirs)
+        assert any(f"Directory {path} is world-writable" in item for item in problems), (role, path)
+    # Strict secret checks are still in force alongside the directory checks.
+    assert pf.evaluate("tools", 1000, 1000, {"postgres_password": secret(mode=0o644)}, all_dirs("tools"))
+
+
+def test_preflight_checks_backups_only_when_mounted():
+    secrets = {"postgres_password": secret(), "riot_api_key": secret()}
+    assert pf.evaluate("worker", 1000, 1000, secrets, all_dirs("worker")) == []  # production: not mounted
+    dirs = all_dirs("worker") | {"/backups": pf.DirFacts(True, 0, False, 0o755, 0)}
+    problems = pf.evaluate("worker", 1000, 1000, secrets, dirs)
+    assert len(problems) == 1 and "/backups is not writable by UID 1000" in problems[0]
+
+
+def test_dev3_scripts_check_tmpfs_and_backups():
+    preflight_sh = (ROOT / "deploy" / "staging" / "preflight.sh").read_text(encoding="utf-8")
+    assert 'want_work="/work:size=512m,uid=${uid},gid=${gid},mode=0750"' in preflight_sh
+    assert "--profile tools config" in preflight_sh
+    smoke = (ROOT / "deploy" / "staging" / "smoke-test.sh").read_text(encoding="utf-8")
+    assert "tools /work tmpfs owned by" in smoke and "worker /backups bind mount writable" in smoke
+    env = (ROOT / "deploy" / "staging" / "staging.env").read_text(encoding="utf-8")
+    assert "STAGING_IMAGE_TAG=0.5.0-dev3" in env
+    for path in (STAGING_COMPOSE, PRODUCTION_COMPOSE, ROOT / "deploy" / "Dockerfile"):
+        text = path.read_text(encoding="utf-8")
+        assert "mode=1777" not in text and "mode=0777" not in text and "chmod 777" not in text

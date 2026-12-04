@@ -7,7 +7,7 @@ name: draftweaver-staging
 # Identity: app containers run as the deployment user that owns the 0600 secret files. init-staging-secrets.sh
 # records that user's numeric IDs in staging.ids.env; Compose refuses to start without them.
 x-server: &server
-  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.5.0-dev2}
+  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.5.0-dev3}
   build:
     context: ../..
     dockerfile: deploy/Dockerfile
@@ -101,7 +101,10 @@ services:
     command: ["riftlab-server --help"]
     secrets: [postgres_password]
     networks: [backend]
-    tmpfs: ["/tmp", "/work:size=512m"]
+    # A tmpfs mount hides the image's /work and is created root-owned unless uid/gid/mode are given (Linux).
+    tmpfs:
+      - "/tmp"
+      - "/work:size=512m,uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0750"
     mem_limit: ${STAGING_TOOLS_MEM:-768m}
 
 networks:

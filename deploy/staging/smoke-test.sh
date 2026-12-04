@@ -101,6 +101,9 @@ done
 pg_uids=$(docker top draftweaver-staging-postgres -o pid,uid 2>/dev/null | awk 'NR > 1 {print $2}' | sort -u | xargs)
 [ -n "$pg_uids" ] && [[ " $pg_uids " != *" 0 "* ]] && pass "PostgreSQL processes run as non-root (UID ${pg_uids})" || fail "PostgreSQL runs as non-root" "UIDs: ${pg_uids}"
 "${COMPOSE[@]}" exec -T worker sh -c 'touch /data/.probe && rm /data/.probe' && pass "worker data volume writable by ${RUN_UID}" || fail "worker data volume writable"
+"${COMPOSE[@]}" exec -T worker sh -c 'touch /backups/.probe && rm /backups/.probe' && pass "worker /backups bind mount writable by ${RUN_UID}" || fail "worker /backups writable" "chown ${RUN_UID}:${RUN_GID} staging-backups"
+work=$("${COMPOSE[@]}" run --rm --no-deps -T tools "stat -c '%u:%g %a' /work && touch /work/.probe && rm /work/.probe && echo writable" 2>/dev/null | xargs)
+[ "$work" = "${RUN_UID}:${RUN_GID} 750 writable" ] && pass "tools /work tmpfs owned by ${RUN_UID}:${RUN_GID}, mode 750, writable" || fail "tools /work tmpfs ownership" "found: ${work:-no output}"
 secrets_mode=$(stat -c '%a' staging-secrets/postgres_password staging-secrets/token_pepper staging-secrets/riot_api_key | sort -u | xargs)
 [ "$secrets_mode" = 600 ] && pass "secret files still mode 600 on the host" || fail "secret files mode 600" "modes: $secrets_mode"
 
