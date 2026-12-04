@@ -13,6 +13,7 @@ Documents in this folder:
 | 04 | [API contract](04-api-contract.md) | Versioned endpoints between desktop and server |
 | 05 | [backup and recovery](05-backup.md) | Schedules, retention, restore drills |
 | 06 | [roadmap](06-roadmap.md) | Milestones, scheduler design, tests, rollback per step |
+| 07 | [M1 operations](07-m1-operations.md) | What M1 built, verification results, development, deployment, rollback, design changes |
 
 ## 1. Audit of the current system
 

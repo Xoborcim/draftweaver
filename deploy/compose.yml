@@ -1,0 +1,73 @@
+# RiftLab self-hosted stack (M1). Private use over a tailnet only. See docs/selfhosted/m1-operations.md.
+name: riftlab
+
+x-server: &server
+  image: riftlab-server:${RIFTLAB_VERSION:-0.5.0-dev}
+  build: { context: .., dockerfile: deploy/Dockerfile }
+  env_file: .env
+  environment:
+    RIFTLAB_DB_HOST: postgres
+    RIFTLAB_SECRETS_DIR: /run/secrets
+    RIFTLAB_DATA_DIR: /data
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: riftlab
+      POSTGRES_DB: riftlab
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]                       # internal network; no published ports
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U riftlab -d riftlab"], interval: 10s, timeout: 5s, retries: 6 }
+    restart: unless-stopped
+    shm_size: 256mb
+
+  migrate:
+    <<: *server
+    command: ["migrate"]
+    secrets: [postgres_password]
+    networks: [backend]
+    restart: "no"
+    depends_on: { postgres: { condition: service_healthy } }
+
+  api:
+    <<: *server
+    command: ["api", "--host", "0.0.0.0", "--port", "8443"]
+    ports: ["${RIFTLAB_BIND:?set RIFTLAB_BIND to the host's Tailscale address}:8443:8443"]
+    secrets: [postgres_password, token_pepper]   # never the Riot key
+    networks: [backend, edge]
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *server
+    command: ["worker"]
+    secrets: [postgres_password, riot_api_key]  # the only service that receives the Riot key
+    networks: [backend, egress]
+    volumes: [workerdata:/data]
+    healthcheck: { test: ["CMD", "riftlab-server", "worker-check"], interval: 30s, timeout: 10s, start_period: 30s, retries: 3 }
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+networks:
+  backend: { internal: true }   # postgres, api, worker; no route to the internet
+  edge: {}                      # api's published port (bound to the tailnet address only)
+  egress: {}                    # worker's outbound access to Riot and Data Dragon (used from M2)
+
+volumes:
+  pgdata: {}
+  workerdata: {}
+
+secrets:
+  postgres_password: { file: ./secrets/postgres_password }
+  token_pepper: { file: ./secrets/token_pepper }
+  riot_api_key: { file: ./secrets/riot_api_key }

@@ -45,3 +45,13 @@ Thumbs.db
 tsconfig.check.json
 pytest-cache-files-*/
 /data/
+
+# Server deployment secrets and local env
+deploy/secrets/*
+!deploy/secrets/README.md
+deploy/.env
+!deploy/init-secrets.sh
+!deploy/.env.example
+!deploy/secrets/
+deploy/secrets/*
+!deploy/secrets/README.md

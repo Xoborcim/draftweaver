@@ -1,0 +1,104 @@
+"""Server configuration from environment variables and secret files.
+
+Non-secret settings come from ``RIFTLAB_*`` environment variables (see ``deploy/.env.example``). Secrets are only
+ever read from files in ``RIFTLAB_SECRETS_DIR`` (Docker Compose mounts them at ``/run/secrets``), never from
+environment variables, so they do not appear in ``docker inspect``, process listings or crash reports.
+
+The Riot API key is available only to the worker role. Requesting it from any other role raises an error.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import stat
+
+from sqlalchemy.engine import URL, make_url
+
+ROLES = ("api", "worker", "cli")
+SECRET_NAMES = {"riot_api_key", "postgres_password", "token_pepper"}
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+def _env(name, default=None):
+    value = os.environ.get("RIFTLAB_" + name)
+    return value if value not in (None, "") else default
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    role: str
+    database_url: str
+    secrets_dir: Path
+    data_dir: Path
+    log_level: str = "INFO"
+    heartbeat_seconds: float = 15.0
+    worker_stale_seconds: float = 60.0
+    poll_seconds: float = 2.0
+    extra: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_env(cls, role: str):
+        if role not in ROLES:
+            raise ConfigError(f"Unknown server role {role!r}.")
+        secrets_dir = Path(_env("SECRETS_DIR", "/run/secrets"))
+        data_dir = Path(_env("DATA_DIR", "/data"))
+        url = _env("DATABASE_URL")
+        if url is None:
+            host = _env("DB_HOST")
+            if host is None:
+                raise ConfigError("Set RIFTLAB_DATABASE_URL (SQLite or PostgreSQL) or RIFTLAB_DB_HOST.")
+            password = read_secret(secrets_dir, "postgres_password", required=True)
+            url = URL.create("postgresql+psycopg", username=_env("DB_USER", "riftlab"), password=password, host=host,
+                             port=int(_env("DB_PORT", "5432")), database=_env("DB_NAME", "riftlab")).render_as_string(
+                hide_password=False)
+        else:
+            parsed = make_url(url)
+            if parsed.password:
+                raise ConfigError("Do not put database passwords in RIFTLAB_DATABASE_URL; use the postgres_password secret.")
+            if parsed.get_backend_name() == "postgresql" and (password := read_secret(secrets_dir, "postgres_password")):
+                url = parsed.set(password=password).render_as_string(hide_password=False)
+        return cls(role=role, database_url=url, secrets_dir=secrets_dir, data_dir=data_dir,
+                   log_level=_env("LOG_LEVEL", "INFO").upper(),
+                   heartbeat_seconds=float(_env("HEARTBEAT_SECONDS", "15")),
+                   worker_stale_seconds=float(_env("WORKER_STALE_SECONDS", "60")),
+                   poll_seconds=float(_env("POLL_SECONDS", "2")))
+
+    @property
+    def dialect(self):
+        return make_url(self.database_url).get_backend_name()
+
+    def redacted_url(self):
+        return make_url(self.database_url).render_as_string(hide_password=True)
+
+    def riot_api_key(self):
+        """The Riot key, for the collection worker only."""
+        if self.role != "worker":
+            raise ConfigError("Only the worker may read the Riot API key.")
+        return read_secret(self.secrets_dir, "riot_api_key")
+
+    def riot_key_configured(self):
+        if self.role != "worker":
+            return None
+        return bool(read_secret(self.secrets_dir, "riot_api_key"))
+
+
+def read_secret(directory: Path, name: str, *, required=False):
+    """Read one named secret file. Returns None when absent unless required."""
+    if name not in SECRET_NAMES:
+        raise ConfigError(f"Unknown secret {name!r}.")
+    path = Path(directory) / name
+    if not path.is_file():
+        if required:
+            raise ConfigError(f"Secret file {name} is missing from the secrets directory.")
+        return None
+    if os.name == "posix" and stat.S_IMODE(path.stat().st_mode) & 0o077 and not os.environ.get("RIFTLAB_ALLOW_SHARED_SECRETS"):
+        raise ConfigError(f"Secret file {name} must not be readable by group or others (chmod 600).")
+    value = path.read_text(encoding="utf-8").strip()
+    if not value or any(ord(char) < 33 or ord(char) > 126 for char in value):
+        raise ConfigError(f"Secret file {name} is empty or contains invalid characters.")
+    return value
