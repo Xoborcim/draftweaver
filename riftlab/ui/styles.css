@@ -687,3 +687,5 @@ ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .insight-list li { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.03); }
 .insight-list li.miss { box-shadow: inset 3px 0 0 #ff6b6b; } .insight-list li.ok { box-shadow: inset 3px 0 0 #3fb37f; }
 .insight-list span { color: var(--muted, #8b98a8); }
+.review-summary { margin: 12px 0; } .priorities { margin: 4px 0 0 18px; } .miss-text { color: #ff8b8b; }
+tr.self td { font-weight: 600; }
