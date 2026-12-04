@@ -32,14 +32,14 @@ Upgrade from 0.6.0.dev1 (keeps the identity, fake secrets, database, backups, im
 ```sh
 cd /srv/services/draftweaver
 sha256sum -c draftweaver-staging-0.6.0.dev2-*.tar.gz.sha256          # must print: OK
-mkdir staging-dev2 && tar -xzf draftweaver-staging-0.6.0.dev2-*.tar.gz -C staging-dev2 --strip-components=1
-(cd staging-dev2 && sha256sum -c SHA256SUMS --quiet && echo "contents verified")
+mkdir staging-next && tar -xzf draftweaver-staging-0.6.0.dev2-*.tar.gz -C staging-next --strip-components=1
+(cd staging-next && sha256sum -c SHA256SUMS --quiet && echo "contents verified")
 cd staging/deploy/staging
 docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env --profile tools down --remove-orphans
 find staging-backups -maxdepth 1 -type d -name '.partial-*' -empty -print -delete   # empty leftovers of the dev1 bug
-cd /srv/services/draftweaver && mv staging staging-dev1 && mv staging-dev2 staging
+cd /srv/services/draftweaver && mv staging staging-0.6.0.dev1 && mv staging-next staging
 for item in staging.ids.env staging-secrets staging-backups staging-imports staging-config reports; do
-  [ -e staging-dev1/deploy/staging/$item ] && cp -a staging-dev1/deploy/staging/$item staging/deploy/staging/
+  [ -e staging-0.6.0.dev1/deploy/staging/$item ] && cp -a staging-0.6.0.dev1/deploy/staging/$item staging/deploy/staging/
 done
 cd staging/deploy/staging && ./ensure-staging-dirs.sh && ./preflight.sh --host-only
 ./smoke-test.sh 2>&1 | tee reports/last-run.txt
