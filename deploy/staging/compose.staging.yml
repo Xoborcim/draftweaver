@@ -1,0 +1,107 @@
+# Draftweaver/RiftLab STAGING stack — synthetic data and fake credentials only.
+# Everything is namespaced "draftweaver-staging": project, containers, networks, volumes, database, secrets, port, backups.
+# Run from this directory:  docker compose -f compose.staging.yml --env-file staging.env up -d
+name: draftweaver-staging
+
+x-server: &server
+  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.5.0-staging}
+  build: { context: ../.., dockerfile: deploy/Dockerfile }
+  env_file: staging.env
+  environment:
+    RIFTLAB_DB_HOST: postgres
+    RIFTLAB_SECRETS_DIR: /run/secrets
+    RIFTLAB_DATA_DIR: /data
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  stop_grace_period: 30s
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: draftweaver-staging-postgres
+    environment:
+      POSTGRES_USER: riftlab_staging
+      POSTGRES_DB: riftlab_staging
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    # Tuned for a 1 GB container on a shared 2-core host.
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=384MB", "-c", "work_mem=8MB",
+              "-c", "maintenance_work_mem=64MB", "-c", "max_connections=40", "-c", "max_worker_processes=2",
+              "-c", "max_parallel_workers=1", "-c", "max_parallel_workers_per_gather=1", "-c", "wal_compression=on"]
+    secrets: [postgres_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]                                   # internal only; no published port
+    mem_limit: ${STAGING_POSTGRES_MEM:-1g}
+    cpus: ${STAGING_POSTGRES_CPUS:-1.0}
+    shm_size: 128mb
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U riftlab_staging -d riftlab_staging"], interval: 10s, timeout: 5s, retries: 6 }
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  migrate:
+    <<: *server
+    container_name: draftweaver-staging-migrate
+    command: ["migrate"]
+    secrets: [postgres_password]
+    networks: [backend]
+    restart: "no"
+    mem_limit: 256m
+    depends_on: { postgres: { condition: service_healthy } }
+
+  api:
+    <<: *server
+    container_name: draftweaver-staging-api
+    command: ["api", "--host", "0.0.0.0", "--port", "8443"]
+    ports: ["127.0.0.1:${STAGING_PORT:-8773}:8443"]       # loopback only
+    secrets: [postgres_password, token_pepper]          # never the Riot key
+    networks: [backend, edge]
+    mem_limit: ${STAGING_API_MEM:-512m}
+    cpus: ${STAGING_API_CPUS:-0.5}
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *server
+    container_name: draftweaver-staging-worker
+    command: ["worker"]
+    secrets: [postgres_password, riot_api_key]          # a FAKE key in staging; only the worker receives it
+    networks: [backend]                                   # staging: no internet egress at all
+    volumes:
+      - workerdata:/data
+      - ./staging-backups:/backups                       # reserved for the M2 backup service
+    mem_limit: ${STAGING_WORKER_MEM:-512m}
+    cpus: ${STAGING_WORKER_CPUS:-1.0}
+    healthcheck: { test: ["CMD", "riftlab-server", "worker-check"], interval: 30s, timeout: 10s, start_period: 30s, retries: 3 }
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  tools:                                                  # one-off commands: fixtures, import dry runs
+    <<: *server
+    container_name: draftweaver-staging-tools
+    profiles: [tools]
+    restart: "no"
+    entrypoint: ["sh", "-c"]
+    command: ["riftlab-server --help"]
+    secrets: [postgres_password]
+    networks: [backend]
+    tmpfs: ["/tmp", "/work:size=512m"]
+    mem_limit: ${STAGING_TOOLS_MEM:-768m}
+
+networks:
+  backend: { name: draftweaver-staging-backend, internal: true }
+  edge: { name: draftweaver-staging-edge }
+
+volumes:
+  pgdata: { name: draftweaver-staging-pgdata }
+  workerdata: { name: draftweaver-staging-workerdata }
+
+secrets:
+  postgres_password: { file: ./staging-secrets/postgres_password }
+  token_pepper: { file: ./staging-secrets/token_pepper }
+  riot_api_key: { file: ./staging-secrets/riot_api_key }

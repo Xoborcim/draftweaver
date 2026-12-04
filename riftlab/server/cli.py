@@ -28,7 +28,29 @@ def main(argv=None):
     dry.add_argument("source", type=Path)
     dry.add_argument("--workdir", type=Path, required=True)
     dry.add_argument("--report", type=Path)
+    dry.add_argument("--riot-id", help="Owner Riot ID inside the archive (default: the configured desktop owner)")
+    dry.add_argument("--fixture", action="store_true",
+                     help="Synthetic archive: do not require the production regression thresholds")
     commands.add_parser("secrets-check", help="Report which secret files are present (never their values)")
+    fixture = commands.add_parser("fixture", help="Create a synthetic archive (fake identities, no network)")
+    fixture.add_argument("path", type=Path)
+    fixture.add_argument("--matches", type=int, default=24)
+    egress = commands.add_parser("egress-check", help="Exit 0 if outbound internet (Riot) is NOT reachable")
+    egress.add_argument("--host", action="append", default=None)
+    commands.add_parser("resources", help="Print host load, memory and bulk-work admission")
+    jobs = commands.add_parser("jobs", help="Inspect and manage queued jobs")
+    job_commands = jobs.add_subparsers(dest="jobs_command", required=True)
+    enqueue = job_commands.add_parser("enqueue")
+    enqueue.add_argument("kind")
+    enqueue.add_argument("--priority", type=int, default=5)
+    enqueue.add_argument("--payload", default="{}")
+    for name in ("show", "cancel"):
+        job_commands.add_parser(name).add_argument("id", type=int)
+    wait = job_commands.add_parser("wait")
+    wait.add_argument("id", type=int)
+    wait.add_argument("--state", action="append", required=True)
+    wait.add_argument("--timeout", type=float, default=60)
+    job_commands.add_parser("list").add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
 
     from riftlab.server.config import ServerConfig
@@ -54,6 +76,28 @@ def main(argv=None):
             return 0 if httpx.get("http://127.0.0.1:8443/v1/health", timeout=3).status_code == 200 else 1
         except httpx.HTTPError:
             return 1
+
+    if args.command == "fixture":
+        from riftlab.server.fixtures import build
+        print(json.dumps(build(args.path, matches=args.matches)))
+        return 0
+    if args.command == "egress-check":
+        import socket
+        reached = []
+        for host in args.host or ["americas.api.riotgames.com", "ddragon.leagueoflegends.com", "1.1.1.1"]:
+            try:
+                with socket.create_connection((host, 443), timeout=4):
+                    reached.append(host)
+            except OSError:
+                pass
+        print(json.dumps({"egress_blocked": not reached, "reached": reached}))
+        return 0 if not reached else 1
+    if args.command == "resources":
+        from riftlab.server import resources
+        allowed, reason = resources.bulk_allowed(config)
+        print(json.dumps({**resources.snapshot(), "bulk_allowed": allowed, "reason": reason,
+                          "concurrency": config.concurrency, "maintenance_window": config.maintenance_window or None}))
+        return 0
 
     from riftlab.server.db import Database, migrate, schema, utcnow
     database = Database(config.database_url)
@@ -87,12 +131,40 @@ def main(argv=None):
             return 1
         if args.command == "import-dry-run":
             from riftlab.server.importer import dry_run
-            report = dry_run(args.source, database, args.workdir, progress=lambda message: event(log, message))
+            from riftlab.config import Settings
+            settings = Settings(riot_id=args.riot_id) if args.riot_id else None
+            report = dry_run(args.source, database, args.workdir, settings=settings, require_regression_pass=not args.fixture,
+                             progress=lambda message: event(log, message))
             text = json.dumps(report, indent=2, default=str)
             if args.report:
                 args.report.write_text(text, encoding="utf-8")
             print(text)
             return 0 if report["status"] == "verified" else 2
+        if args.command == "jobs":
+            from riftlab.server.worker import cancel
+            show = lambda job: {key: (value.isoformat() if hasattr(value, "isoformat") else value) for key, value in job.items()}
+            if args.jobs_command == "enqueue":
+                with database.transaction() as connection:
+                    print(json.dumps({"id": database.enqueue(connection, args.kind, json.loads(args.payload), priority=args.priority)}))
+                return 0
+            if args.jobs_command == "cancel":
+                cancel(database, args.id)
+            if args.jobs_command == "list":
+                with database.read() as connection:
+                    rows = connection.execute(select(schema.jobs).order_by(schema.jobs.c.id.desc()).limit(args.limit)).mappings().all()
+                print(json.dumps([show(dict(row)) for row in rows]))
+                return 0
+            deadline = time.monotonic() + (args.timeout if args.jobs_command == "wait" else 0)
+            while True:
+                with database.read() as connection:
+                    job = connection.execute(select(schema.jobs).where(schema.jobs.c.id == args.id)).mappings().one_or_none()
+                if job is None:
+                    print(json.dumps({"error": "unknown job"}))
+                    return 1
+                if args.jobs_command != "wait" or job["state"] in args.state or time.monotonic() > deadline:
+                    print(json.dumps(show(dict(job))))
+                    return 0 if args.jobs_command != "wait" or job["state"] in args.state else 1
+                time.sleep(0.5)
         if args.command == "secrets-check":
             from riftlab.server.config import SECRET_NAMES
             print(json.dumps({name: (config.secrets_dir / name).is_file() for name in sorted(SECRET_NAMES)}))

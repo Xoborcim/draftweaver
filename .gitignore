@@ -55,3 +55,10 @@ deploy/.env
 !deploy/secrets/
 deploy/secrets/*
 !deploy/secrets/README.md
+
+# Built deployment packages
+release/
+deploy/staging/staging-secrets/
+deploy/staging/staging-backups/
+deploy/staging/reports/
+!deploy/staging/init-staging-secrets.sh

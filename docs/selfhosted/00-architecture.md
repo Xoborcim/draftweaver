@@ -14,6 +14,8 @@ Documents in this folder:
 | 05 | [backup and recovery](05-backup.md) | Schedules, retention, restore drills |
 | 06 | [roadmap](06-roadmap.md) | Milestones, scheduler design, tests, rollback per step |
 | 07 | [M1 operations](07-m1-operations.md) | What M1 built, verification results, development, deployment, rollback, design changes |
+| 08 | [M2 plan](08-m2-plan.md) | Remaining M2 work, hardware-aware scheduling, local versus shared data |
+| — | [Staging guide](../../deploy/staging/README.md) | Homelab staging package, commands, smoke test, troubleshooting, cleanup |
 
 ## 1. Audit of the current system
 

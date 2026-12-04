@@ -134,8 +134,8 @@ def test_worker_priority_retry_cancel_and_heartbeat(database):
     order = []
     original = worker.database.claim_next_job
 
-    def spy(connection, worker_id):
-        job = original(connection, worker_id)
+    def spy(connection, worker_id, **kwargs):
+        job = original(connection, worker_id, **kwargs)
         if job:
             order.append(job["id"])
         return job
@@ -294,3 +294,111 @@ def test_import_dry_run_on_fixture_archive(database, tmp_path):
     assert strict["status"] == "discrepancies"  # the default insists on the production baseline
     again = dry_run(path, database, tmp_path / "work2", require_regression_pass=False)
     assert set(again["stages"]["load"]["inserted"].values()) == {0}
+
+
+# ------------------------------------------------------------------------- resource controls and staging tools
+
+def test_maintenance_window_and_admission():
+    from datetime import datetime, timezone
+    from riftlab.server import resources
+    noon = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    assert resources.in_window("", noon) and resources.in_window("11:00-13:00", noon)
+    assert not resources.in_window("02:00-06:00", noon)
+    assert resources.in_window("22:00-06:00", datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+    cfg = ServerConfig(role="worker", database_url="sqlite://", secrets_dir=Path("."), data_dir=Path("."),
+                       max_load_per_cpu=1.0, min_available_mb=500)
+    assert resources.bulk_allowed(cfg, {"load_per_cpu": 0.4, "available_mb": 3000}) == (True, None)
+    assert not resources.bulk_allowed(cfg, {"load_per_cpu": 1.8, "available_mb": 3000})[0]
+    assert not resources.bulk_allowed(cfg, {"load_per_cpu": 0.1, "available_mb": 200})[0]
+    assert not resources.bulk_allowed(cfg, {"container_memory_mb": 480, "container_limit_mb": 512})[0]
+
+
+def test_backpressure_runs_urgent_jobs_only(database, monkeypatch):
+    from riftlab.server import resources
+    worker = Worker(config(database), database)
+    monkeypatch.setattr(resources, "bulk_allowed", lambda cfg, signals=None: (False, "host load high"))
+    with database.transaction() as connection:
+        bulk = database.enqueue(connection, "ping", priority=8)
+        urgent = database.enqueue(connection, "ping", priority=1)
+    assert worker.run_once() is True and worker.run_once() is False  # only the urgent job runs
+    worker.heartbeat()
+    with database.read() as connection:
+        states = {row.id: row.state for row in connection.execute(select(schema.jobs))}
+        assert connection.execute(select(schema.worker_heartbeat.c.state)).scalar() == "throttled"
+    assert states == {bulk: "queued", urgent: "done"}
+    monkeypatch.setattr(resources, "bulk_allowed", lambda cfg, signals=None: (True, None))
+    assert worker.run_once() is True
+
+
+def test_test_jobs_are_staging_only_and_cancel_running_job(database):
+    plain = Worker(config(database), database)
+    assert "fail_test" not in plain.handlers and "slow_test" not in plain.handlers
+    staging = Worker(config(database, test_jobs=True, retry_delays=(0.0, 0.0, 0.0)), database)
+    with database.transaction() as connection:
+        flaky = database.enqueue(connection, "fail_test", {"succeed_on_attempt": 3})
+    for _ in range(3):
+        staging.run_once()
+    with database.read() as connection:
+        row = connection.execute(select(schema.jobs).where(schema.jobs.c.id == flaky)).mappings().one()
+    assert row["state"] == "done" and row["attempts"] == 3 and row["result"] == {"succeeded_on_attempt": 3}
+    with database.transaction() as connection:
+        slow = database.enqueue(connection, "slow_test", {"steps": 30})
+    runner = threading.Thread(target=staging.run_once)
+    runner.start()
+    threading.Event().wait(1.5)
+    cancel(database, slow)
+    runner.join(timeout=10)
+    with database.read() as connection:
+        assert connection.execute(select(schema.jobs.c.state).where(schema.jobs.c.id == slow)).scalar() == "cancelled"
+
+
+def test_exclusive_kinds_do_not_overlap(database):
+    worker = Worker(config(database, test_jobs=True, concurrency=2), database)
+    with database.transaction() as connection:
+        first = database.enqueue(connection, "slow_test", {"steps": 3}, priority=1)
+        second = database.enqueue(connection, "slow_test", {"steps": 1}, priority=1)
+        quick = database.enqueue(connection, "ping", priority=2)
+    runner = threading.Thread(target=worker.run_once)
+    runner.start()
+    threading.Event().wait(0.8)
+    assert worker.run_once() is True  # skips the second slow job and runs the ping instead
+    with database.read() as connection:
+        states = {row.id: row.state for row in connection.execute(select(schema.jobs))}
+    assert states[first] == "running" and states[second] == "queued" and states[quick] == "done"
+    runner.join(timeout=10)
+
+
+def test_synthetic_fixture_imports_cleanly(database, tmp_path):
+    from riftlab.server.fixtures import build, settings_for
+    path = tmp_path / "synthetic.sqlite3"
+    summary = build(path, matches=8)
+    assert summary["valid"] and summary["counts"]["matches"] == 8
+    with pytest.raises(FileExistsError):
+        build(path)
+    report = dry_run(path, database, tmp_path / "work", settings=settings_for(path), require_regression_pass=False)
+    assert report["status"] == "verified" and report["stages"]["verify"]["owner_discovered"] == {"source": 8, "target": 8}
+
+
+def test_staging_compose_is_isolated_and_bounded():
+    staging = ROOT / "deploy" / "staging"
+    compose = yaml.safe_load((staging / "compose.staging.yml").read_text(encoding="utf-8"))
+    env = dict(line.split("=", 1) for line in (staging / "staging.env").read_text(encoding="utf-8").splitlines()
+               if line and not line.startswith("#"))
+    services = compose["services"]
+    assert compose["name"] == "draftweaver-staging"
+    assert all(svc["container_name"].startswith("draftweaver-staging-") for svc in services.values())
+    assert all(net["name"].startswith("draftweaver-staging-") for net in compose["networks"].values())
+    assert all(vol["name"].startswith("draftweaver-staging-") for vol in compose["volumes"].values())
+    assert all(secret["file"].startswith("./staging-secrets/") for secret in compose["secrets"].values())
+    assert services["api"]["ports"] == ["127.0.0.1:${STAGING_PORT:-8773}:8443"] and env["STAGING_PORT"] == "8773"
+    assert "ports" not in services["postgres"] and "ports" not in services["worker"]
+    assert services["worker"]["networks"] == ["backend"] and compose["networks"]["backend"]["internal"] is True
+    assert [name for name, svc in services.items() if "riot_api_key" in svc.get("secrets", [])] == ["worker"]
+    limits = {name: services[name]["mem_limit"] for name in ("postgres", "api", "worker")}
+    assert limits == {"postgres": "${STAGING_POSTGRES_MEM:-1g}", "api": "${STAGING_API_MEM:-512m}", "worker": "${STAGING_WORKER_MEM:-512m}"}
+    assert (env["STAGING_POSTGRES_MEM"], env["STAGING_API_MEM"], env["STAGING_WORKER_MEM"]) == ("1g", "512m", "512m")
+    assert env["RIFTLAB_DB_NAME"] == "riftlab_staging" and env["RIFTLAB_WORKER_CONCURRENCY"] == "1"
+    script = (staging / "init-staging-secrets.sh").read_text(encoding="utf-8")
+    assert "STAGING-FAKE-NOT-A-RIOT-KEY" in script and "read " not in script  # never prompts for a real key
+    smoke = (staging / "smoke-test.sh").read_text(encoding="utf-8")
+    assert "Refusing: staging riot_api_key is not the fake staging key" in smoke

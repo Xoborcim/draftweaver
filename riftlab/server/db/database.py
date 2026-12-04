@@ -99,11 +99,19 @@ class Database:
         changes = {column: statement.excluded[column] for column in row if column not in keys}
         return connection.execute(statement.on_conflict_do_update(index_elements=list(keys), set_=changes))
 
-    def claim_next_job(self, connection, worker_id):
-        """Atomically claim the highest-priority ready job, or return None."""
+    def claim_next_job(self, connection, worker_id, *, max_priority=None, exclude_kinds=()):
+        """Atomically claim the highest-priority ready job, or return None.
+
+        ``max_priority`` limits claims to urgent work (lower numbers are more urgent) while the host is under load or
+        outside the maintenance window. ``exclude_kinds`` skips kinds that must not run concurrently right now."""
         now = utcnow()
-        ready = (select(schema.jobs.c.id).where(schema.jobs.c.state == "queued", schema.jobs.c.cancel_requested.is_(False),
-                                                (schema.jobs.c.not_before.is_(None)) | (schema.jobs.c.not_before <= now))
+        conditions = [schema.jobs.c.state == "queued", schema.jobs.c.cancel_requested.is_(False),
+                      (schema.jobs.c.not_before.is_(None)) | (schema.jobs.c.not_before <= now)]
+        if max_priority is not None:
+            conditions.append(schema.jobs.c.priority <= max_priority)
+        if exclude_kinds:
+            conditions.append(schema.jobs.c.kind.not_in(list(exclude_kinds)))
+        ready = (select(schema.jobs.c.id).where(*conditions)
                  .order_by(schema.jobs.c.priority, schema.jobs.c.id).limit(1))
         if self.dialect == "postgresql":
             job_id = connection.execute(ready.with_for_update(skip_locked=True)).scalar()

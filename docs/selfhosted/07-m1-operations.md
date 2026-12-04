@@ -71,7 +71,11 @@ Exit code 0 means verified; 2 means discrepancies, which are listed in the repor
 
 `pgtest` installs `pixeltable-pgserver` (embedded PostgreSQL binaries). The server tests create one throwaway PostgreSQL cluster per test session and a fresh database per test, and skip only the PostgreSQL cases if the package is missing.
 
-## Homelab deployment (when you decide to deploy; not done)
+## Homelab staging
+
+The first Docker run happens on the homelab staging stack: see [deploy/staging/README.md](../../deploy/staging/README.md). Build the package with `.venv\Scripts\python.exe deploy\build_package.py`.
+
+## Homelab production deployment (not done; after M2 staging)
 
 ```sh
 git clone <private repo or copy> riftlab && cd riftlab/deploy

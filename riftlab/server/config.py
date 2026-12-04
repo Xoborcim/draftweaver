@@ -39,6 +39,14 @@ class ServerConfig:
     heartbeat_seconds: float = 15.0
     worker_stale_seconds: float = 60.0
     poll_seconds: float = 2.0
+    retry_delays: tuple = (30.0, 120.0, 600.0)
+    concurrency: int = 1                 # job runner threads; keep 1 on a 2-core host
+    urgent_priority: int = 3             # priorities <= this always run (post-game, user sync, friend sync)
+    max_load_per_cpu: float = 1.5        # bulk jobs pause when the 1-minute load average per CPU exceeds this
+    min_available_mb: int = 768          # bulk jobs pause when MemAvailable drops below this
+    maintenance_window: str = ""         # "HH:MM-HH:MM" UTC when bulk jobs may run; empty = any time
+    test_jobs: bool = False          # staging only: enables synthetic test job kinds
+    staging: bool = False
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -66,7 +74,14 @@ class ServerConfig:
                    log_level=_env("LOG_LEVEL", "INFO").upper(),
                    heartbeat_seconds=float(_env("HEARTBEAT_SECONDS", "15")),
                    worker_stale_seconds=float(_env("WORKER_STALE_SECONDS", "60")),
-                   poll_seconds=float(_env("POLL_SECONDS", "2")))
+                   poll_seconds=float(_env("POLL_SECONDS", "2")),
+                   retry_delays=tuple(float(v) for v in _env("RETRY_DELAYS", "30,120,600").split(",")),
+                   concurrency=max(1, min(4, int(_env("WORKER_CONCURRENCY", "1")))),
+                   urgent_priority=int(_env("URGENT_PRIORITY", "3")),
+                   max_load_per_cpu=float(_env("MAX_LOAD_PER_CPU", "1.5")),
+                   min_available_mb=int(_env("MIN_AVAILABLE_MB", "768")),
+                   maintenance_window=_env("MAINTENANCE_WINDOW", ""),
+                   test_jobs=_env("ENABLE_TEST_JOBS", "0") == "1", staging=_env("STAGING", "0") == "1")
 
     @property
     def dialect(self):
