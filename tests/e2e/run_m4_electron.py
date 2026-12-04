@@ -179,23 +179,30 @@ def electron(out: Path, steps: list, userdata: Path, facts: dict, handlers: dict
     process = subprocess.Popen([str(ELECTRON), "."], cwd=DESKTOP, env=env, stdout=log, stderr=subprocess.STDOUT)
     done_signals = set()
     peak = 0.0
-    while process.poll() is None:
-        if time.monotonic() - started > timeout:
+    try:
+        while process.poll() is None:
+            if time.monotonic() - started > timeout:
+                raise RuntimeError("Electron run timed out: " + out.name)
+            for signal in out.glob("signal-*"):
+                name = signal.name[len("signal-"):]
+                if name not in done_signals:
+                    done_signals.add(name)
+                    result = (handlers or {})[name]()
+                    (out / f"go-{name}").write_text(json.dumps(result if result is not None else True), encoding="utf-8")
+            try:
+                tree = psutil.Process(process.pid)
+                peak = max(peak, sum(p.memory_info().rss for p in [tree, *tree.children(recursive=True)]) / 2**20)
+            except psutil.Error:
+                pass
+            time.sleep(0.2)
+    finally:
+        # Never leave a test window (and its local backend) running when a step handler or the timeout raises.
+        if process.poll() is None:
+            for child in psutil.Process(process.pid).children(recursive=True):
+                child.kill()
             process.kill()
-            raise RuntimeError("Electron run timed out: " + out.name)
-        for signal in out.glob("signal-*"):
-            name = signal.name[len("signal-"):]
-            if name not in done_signals:
-                done_signals.add(name)
-                result = (handlers or {})[name]()
-                (out / f"go-{name}").write_text(json.dumps(result if result is not None else True), encoding="utf-8")
-        try:
-            tree = psutil.Process(process.pid)
-            peak = max(peak, sum(p.memory_info().rss for p in [tree, *tree.children(recursive=True)]) / 2**20)
-        except psutil.Error:
-            pass
-        time.sleep(0.2)
-    log.close()
+            process.wait(timeout=30)
+        log.close()
     report = json.loads((out / "e2e.json").read_text(encoding="utf-8"))
     report["wall_s"] = round(time.monotonic() - started, 1)
     report["peak_tree_rss_mb"] = round(peak, 1)

@@ -1,6 +1,7 @@
 # M4 design: connected desktop
 
-Version `0.8.0.dev1` (server API generation 1, revision 2; schema unchanged at `s0003_auth`). Branch
+Version `0.8.0.dev2` (server API generation 1, revision 2; schema unchanged at `s0003_auth`). 0.8.0.dev1 failed its
+first staging build on a dependency release; dev2 only adds the pin (`15-m4-acceptance.md`). Branch
 `feature/m4-connected-desktop` from `v0.7.0-m3` (`2f3cef9`). Acceptance: `15-m4-acceptance.md`.
 
 M4 lets the existing Windows desktop use the central server. It does not rebuild the desktop: every screen, the
@@ -228,7 +229,7 @@ recommendations, retrospective RCS, coaching and group review. None is implement
 server. The recovered 25,000-match population dataset is not modified or recollected; RCS remains retrospective and
 experimental.
 
-## 12. Server changes in 0.8.0.dev1
+## 12. Server changes in 0.8.0 (dev1, dev2)
 
 * `GET /v1/compat` (public): `{service, api, revision, minimum_desktop}`; no package version.
 * Desktop views under `/v1/groups/{g}/accounts/{a}/views/`: `analytics`, `explorer`, `matches/{match_id}`,
@@ -241,3 +242,5 @@ experimental.
 * The per-user analytics rate limit is 120 requests per minute (a desktop screen issues several view requests).
 * Operator: `riftlab-server backup create --protect REASON`, `backup protect`, `backup unprotect` (M3 closeout,
   committed separately); `riftlab-server m4-check` for staging.
+* dev2: `opentelemetry-api<1.46` in the package dependencies. FastAPI 0.165's built-in telemetry calls
+  `opentelemetry._logs.get_logger` with the pre-1.46 signature, so with 1.46.0 every request failed with HTTP 500.

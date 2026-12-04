@@ -17,10 +17,10 @@ C="docker compose -p draftweaver-staging -f compose.staging.yml --env-file stagi
 remote() { ssh -i "$KEY" -o BatchMode=yes "$HOST" "cd $DIR && $*"; }
 
 mkdir -p "$OUT"
-remote "$C run --rm -T tools riftlab-server m4-desktop-fixture --base-url http://api:8443" | tail -1 > "$OUT/world.json"
+remote "$C run --rm -T tools 'riftlab-server m4-desktop-fixture --base-url http://api:8443'" | tail -1 > "$OUT/world.json"
 USERNAME=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['username'])" "$OUT/world.json")
 cleanup() {
-  remote "$C run --rm -T tools riftlab-server m4-desktop-cleanup $USERNAME" || true
+  remote "$C run --rm -T tools 'riftlab-server m4-desktop-cleanup $USERNAME'" || true
   rm -f "$OUT/world.json"
   [ -n "${TUNNEL:-}" ] && kill "$TUNNEL" 2>/dev/null || true
 }
@@ -30,7 +30,9 @@ ssh -i "$KEY" -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18773
 TUNNEL=$!
 for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:18773/v1/compat >/dev/null 2>&1 && break; sleep 1; done
 
-STOP="ssh -i $KEY -o BatchMode=yes $HOST 'cd $DIR && $C stop api'"
-START="ssh -i $KEY -o BatchMode=yes $HOST 'cd $DIR && $C start api'"
+# The harness runs these through the Windows shell (cmd.exe): Windows key path and double quotes only.
+WKEY=$(cygpath -w "$KEY")
+STOP="ssh -i $WKEY -o BatchMode=yes $HOST \"cd $DIR && $C stop api\""
+START="ssh -i $WKEY -o BatchMode=yes $HOST \"cd $DIR && $C start api\""
 .venv/Scripts/python.exe tests/e2e/run_m4_electron.py --out "$OUT" --only providers,lifecycle \
   --server http://127.0.0.1:18773 --world "$OUT/world.json" --stop-cmd "$STOP" --start-cmd "$START"
