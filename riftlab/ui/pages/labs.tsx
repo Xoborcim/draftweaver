@@ -215,16 +215,26 @@ function Groups({ people, queue, days }: { people: Row[]; queue: string; days: s
 }
 
 function Explorer({ people, queue, days }: { people: Row[]; queue: string; days: string }) {
-  const [members, setMembers] = useState<string[]>(["self"]);
+  // Availability: who can play now. Remembered on this PC; defaults to everyone (up to nine), always including you.
+  const AVAILABLE_KEY = "draftweaver.team.available";
+  const known = people.map(p => p.member_id);
+  const [members, setMembersState] = useState<string[]>(() => {
+    try { const saved = JSON.parse(localStorage.getItem(AVAILABLE_KEY) ?? "null"); if (Array.isArray(saved)) return ["self", ...saved.filter((x: unknown) => typeof x === "string" && x !== "self")]; } catch { /* ignore */ }
+    return [];
+  });
+  const setMembers = (next: string[]) => { setMembersState(next); localStorage.setItem(AVAILABLE_KEY, JSON.stringify(next)); };
+  useEffect(() => { if (!members.length && known.length) setMembersState(["self", ...known.filter(x => x !== "self")].slice(0, 9)); }, [known.join()]);
+  const available = members.filter(x => known.includes(x));
   const [weights, setWeights] = useState<Row>({ role_performance: 35, champion_proficiency: 25, observed_teammate_compatibility: 20, consistency: 10, role_preference: 10 });
   const [result, setResult] = useState<Row>(), [busy, setBusy] = useState(false);
   const toast = useToast();
-  const evaluate = () => { setBusy(true); post("/team/explore", { members, queue: +queue, days: days ? +days : null, weights }).then(setResult).catch(e => toast(e.message)).finally(() => setBusy(false)); };
+  const evaluate = () => { setBusy(true); post("/team/explore", { members: available, queue: +queue, days: days ? +days : null, weights }).then(setResult).catch(e => toast(e.message)).finally(() => setBusy(false)); };
   return <Panel title="Team configuration explorer" info="Choose five to nine people. With more than five, every lineup of five that includes you is tried, with all 120 role assignments each. A role needs at least three observed games for an account. Weights are provisional and editable.">
-    <div className="cohort">{people.map(p => <label key={p.member_id} className="check"><input type="checkbox" checked={members.includes(p.member_id)} disabled={p.member_id === "self"}
+    <h3 className="avail-title">Who is available?</h3>
+    <div className="cohort" data-testid="team-availability">{people.map(p => <label key={p.member_id} className="check"><input type="checkbox" checked={members.includes(p.member_id)} disabled={p.member_id === "self"}
       onChange={() => setMembers(members.includes(p.member_id) ? members.filter(x => x !== p.member_id) : [...members, p.member_id])} />{p.riot_id.split("#")[0]}</label>)}
-      <button disabled={members.length < 5 || members.length > 9 || busy} onClick={evaluate}>{busy ? "Evaluating…" : "Evaluate assignments"}</button>
-      <small className="fine">{members.length} selected (5–9)</small></div>
+      <button disabled={available.length < 5 || available.length > 9 || busy} onClick={evaluate}>{busy ? "Evaluating…" : "Evaluate assignments"}</button>
+      <small className="fine">{available.length} available{available.length < 5 ? " · at least five needed" : available.length > 9 ? " · at most nine" : available.length > 5 ? " · Draftweaver picks the best five" : ""}</small></div>
     <details><summary>Compatibility weights</summary><div className="weights">{Object.entries(weights).map(([k, v]) => <label key={k} className="slider">{nice(k)} <output>{v}</output>
       <input type="range" min={0} max={60} value={v} onChange={e => setWeights({ ...weights, [k]: +e.target.value })} /></label>)}</div></details>
     {!result ? <Empty title="Select yourself and four to eight group members" /> : <>
