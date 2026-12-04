@@ -63,10 +63,12 @@ COUNTED = ("archive_accounts", "archive_discoveries", "archive_raw_responses", "
            "archive_teammate_accounts", "archive_teammate_preferences", "archive_team_members",
            "archive_team_owner_preferences", "archive_official_rank_observations", "archive_import_batches",
            "job_queue")
-# M3 identity tables: counted when present (recovery points from 0.6.0 predate them). Rate-limit windows are transient.
+# M3 identity and M5 sync tables: counted when present (older recovery points predate them). Rate-limit windows are transient.
 COUNTED_IF_PRESENT = ("auth_users", "auth_groups", "auth_memberships", "auth_invitations", "auth_devices",
                       "auth_sessions", "auth_audit_events", "league_accounts", "league_account_names",
-                      "group_league_accounts", "league_account_links")
+                      "group_league_accounts", "league_account_links",
+                      # M5 synchronization state (locks, rate windows and resource retries are transient, not counted)
+                      "sync_accounts", "sync_group_settings", "sync_requests")
 RETENTION = {"daily": 14, "weekly": 8, "monthly": 6}
 NAME = re.compile(r"^(?P<env>[a-z0-9-]+)-(?P<stamp>\d{8}T\d{6}Z)$")
 PROTECTED = "PROTECTED"

@@ -66,6 +66,16 @@ class ServerConfig:
     trusted_proxies: tuple = ()          # peers whose X-Forwarded-For/-Proto are honoured
     require_https: bool = False          # reject requests a trusted proxy reports as plain HTTP
     rate_limits: dict = field(default_factory=dict)  # staging overrides "bucket=count/seconds,..." (never loosened silently)
+    # M5 synchronization (docs/selfhosted/17-m5-design.md). "disabled" by default. "mock" talks only to the synthetic
+    # Riot service (staging and tests). "live" also needs the operator's explicit activation in the database
+    # (``riftlab-server sync activate-live``), so a configuration change alone never starts real collection.
+    riot_collection: str = "disabled"
+    riot_mock_url: str | None = None     # base URL of the synthetic Riot service; refused unless collection is "mock"
+    riot_app_limits: str = "20:1,100:120"  # personal-key defaults; Riot's response headers replace them when present
+    riot_reserve_fraction: float = 0.2   # share of every window kept for post-game and user refreshes
+    sync_periodic_minutes: int = 0       # 0 disables the periodic tracked-account refresh
+    sync_backfill_slice: int = 20        # matches per backfill slice (bounded work between preemption checks)
+    sync_backfill_cap: int = 1000        # upper bound for any administrator's backfill request
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -111,7 +121,14 @@ class ServerConfig:
                    analytics_concurrency=_bounded("ANALYTICS_CONCURRENCY", 2, 1, 4),
                    trusted_proxies=tuple(item.strip() for item in _env("TRUSTED_PROXIES", "").split(",") if item.strip()),
                    require_https=_env("REQUIRE_HTTPS", "0") == "1",
-                   rate_limits=_rate_limits(_env("RATE_LIMITS", "")))
+                   rate_limits=_rate_limits(_env("RATE_LIMITS", "")),
+                   riot_collection=_collection(_env("RIOT_COLLECTION", "disabled")),
+                   riot_mock_url=_env("RIOT_MOCK_URL"),
+                   riot_app_limits=_limits(_env("RIOT_APP_LIMITS", "20:1,100:120")),
+                   riot_reserve_fraction=float(_env("RIOT_RESERVE_FRACTION", "0.2")),
+                   sync_periodic_minutes=_bounded("SYNC_PERIODIC_MINUTES", 0, 0, 1440),
+                   sync_backfill_slice=_bounded("SYNC_BACKFILL_SLICE", 20, 1, 100),
+                   sync_backfill_cap=_bounded("SYNC_BACKFILL_CAP", 1000, 0, 5000))
 
     @property
     def dialect(self):
@@ -155,6 +172,20 @@ def _rate_limits(value):
             raise ConfigError(f"RIFTLAB_RATE_LIMITS entry {item!r} names an unknown bucket or a non-positive value.")
         result[bucket] = (count, seconds)
     return result
+
+
+def _collection(value):
+    if value not in ("disabled", "mock", "live"):
+        raise ConfigError("RIFTLAB_RIOT_COLLECTION must be disabled, mock or live.")
+    return value
+
+
+def _limits(value):
+    from riftlab.riot import windows
+    parsed = list(windows(value))
+    if not parsed or len(parsed) != len([part for part in value.split(",") if part.strip()]):
+        raise ConfigError("RIFTLAB_RIOT_APP_LIMITS must look like 20:1,100:120 (requests:seconds).")
+    return value
 
 
 def _bounded(name, default, low, high):

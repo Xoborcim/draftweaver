@@ -99,6 +99,28 @@ class AccountRequest(Body):
     platform: str = Field(max_length=8)
 
 
+class SyncSettings(Body):
+    enabled: bool | None = None
+    periodic: bool | None = None
+    members_may_refresh: bool | None = None
+    backfill_max_matches: int | None = Field(None, ge=0, le=5000)
+
+
+class Backfill(Body):
+    matches: int = Field(ge=1, le=5000)
+
+
+class PostGame(Body):
+    """What the desktop reports after a game: which of the caller's own accounts, and when. No telemetry, no LCU
+    data, no Riot ID or PUUID (the server already knows the account)."""
+    group: str = Field(max_length=32)
+    account: str = Field(max_length=32)
+    game_start_ms: int = Field(ge=1_500_000_000_000, le=4_000_000_000_000)
+    duration_s: int | None = Field(None, ge=60, le=7200)
+    champion_id: int | None = Field(None, ge=1, le=5000)
+    queue_id: int | None = Field(None, ge=0, le=5000)
+
+
 # ------------------------------------------------------------------------------------------------ plumbing
 def error_response(status, code, message, *, retry_after=None, reason=None):
     headers = {}
@@ -151,7 +173,8 @@ class _TooLarge(Exception):
     pass
 
 
-def install(app, config, database, *, auth: AuthService, groups: GroupService, analytics: ProtectedAnalytics):
+def install(app, config, database, *, auth: AuthService, groups: GroupService, analytics: ProtectedAnalytics,
+            sync=None):
     trusted = set(config.trusted_proxies)
 
     def client_address(request: Request):
@@ -364,7 +387,54 @@ def install(app, config, database, *, auth: AuthService, groups: GroupService, a
 
     @v1.get("/groups/{group_id}/sync-status")
     def sync_status(group_id: str, caller: Access = Depends(access)):
-        return groups.sync_status(caller, group_id)
+        result = groups.sync_status(caller, group_id)
+        if sync is not None:
+            result["collection"] = sync.mode()
+        return result
+
+    # -------------------------------------------------------------------------------------------- M5 synchronization
+    if sync is not None:
+        @v1.get("/groups/{group_id}/accounts/{account_id}/sync")
+        def account_sync(group_id: str, account_id: str, caller: Access = Depends(access)):
+            return sync.status(caller, group_id, account_id)
+
+        @v1.post("/groups/{group_id}/accounts/{account_id}/sync/refresh", status_code=202)
+        def account_refresh(group_id: str, account_id: str, request: Request, caller: Access = Depends(access)):
+            return sync.refresh(caller, group_id, account_id, client(request))
+
+        @v1.post("/groups/{group_id}/accounts/{account_id}/sync/backfill", status_code=202)
+        def account_backfill(group_id: str, account_id: str, body: Backfill, request: Request,
+                             caller: Access = Depends(access)):
+            return sync.backfill(caller, group_id, account_id, body.matches, client(request))
+
+        @v1.get("/groups/{group_id}/accounts/{account_id}/sync/settings")
+        def account_sync_settings(group_id: str, account_id: str, caller: Access = Depends(access)):
+            return sync.settings(caller, group_id, account_id)
+
+        @v1.patch("/groups/{group_id}/accounts/{account_id}/sync/settings")
+        def account_sync_update(group_id: str, account_id: str, body: SyncSettings, request: Request,
+                                caller: Access = Depends(access)):
+            return sync.update_settings(caller, group_id, account_id, body.model_dump(), client(request))
+
+        @v1.get("/groups/{group_id}/sync/overview")
+        def sync_overview(group_id: str, caller: Access = Depends(access)):
+            return sync.overview(caller, group_id)
+
+        @v1.post("/sync/post-game", status_code=202)
+        def post_game(body: PostGame, request: Request, caller: Access = Depends(access)):
+            return sync.post_game(caller, body.group, body.account, body.model_dump(), client(request))
+
+        @v1.get("/sync/requests")
+        def my_sync_requests(caller: Access = Depends(access), limit: int = Query(20, ge=1, le=50)):
+            return {"requests": sync.my_requests(caller, limit=limit)}
+
+        @v1.get("/sync/requests/{request_id}")
+        def sync_request(request_id: str = Path(max_length=32), caller: Access = Depends(access)):
+            return sync.request(caller, request_id)
+
+        @v1.post("/sync/requests/{request_id}/cancel")
+        def sync_cancel(request: Request, request_id: str = Path(max_length=32), caller: Access = Depends(access)):
+            return sync.cancel(caller, request_id, client(request))
 
     # -------------------------------------------------------------------------------------------- analytics
     def analytics_filters(queue: int | None = Query(None), role: str | None = Query(None, max_length=16),

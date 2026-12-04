@@ -17,6 +17,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy import create_engine, event, insert, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import make_url
@@ -128,8 +129,31 @@ class Database:
             return None
         return connection.execute(select(schema.jobs).where(schema.jobs.c.id == job_id)).mappings().one()
 
-    def enqueue(self, connection, kind, payload=None, *, priority=5):
+    def enqueue(self, connection, kind, payload=None, *, priority=5, dedupe_key=None, max_attempts=None):
+        """Queue a job. With ``dedupe_key`` at most one queued or running job exists per key: a duplicate request
+        returns the existing job's id and, if it is still queued, raises its priority to the more urgent one.
+        Returns ``(job_id, created)`` when ``dedupe_key`` is given, else the new job id (unchanged M1 behaviour)."""
         now = utcnow()
-        return connection.execute(insert(schema.jobs).values(kind=kind, priority=priority, payload=payload or {},
-                                                             state="queued", created_at=now, updated_at=now)
-                                  .returning(schema.jobs.c.id)).scalar()
+        values = dict(kind=kind, priority=priority, payload=payload or {}, state="queued", created_at=now, updated_at=now)
+        if max_attempts is not None:
+            values["max_attempts"] = max_attempts
+        if dedupe_key is None:
+            return connection.execute(insert(schema.jobs).values(**values).returning(schema.jobs.c.id)).scalar()
+        j = schema.jobs
+        existing = select(j.c.id, j.c.priority, j.c.state).where(j.c.dedupe_key == dedupe_key,
+                                                                 j.c.state.in_(("queued", "running")))
+        row = connection.execute(existing).first()
+        if row is None:
+            try:
+                with connection.begin_nested():
+                    job_id = connection.execute(insert(j).values(**values, dedupe_key=dedupe_key)
+                                                .returning(j.c.id)).scalar()
+                return job_id, True
+            except IntegrityError:  # another request inserted the same key concurrently
+                row = connection.execute(existing).first()
+                if row is None:
+                    raise
+        if row.state == "queued" and priority < row.priority:
+            connection.execute(update(j).where(j.c.id == row.id, j.c.state == "queued")
+                               .values(priority=priority, updated_at=now))
+        return row.id, False

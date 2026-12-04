@@ -597,12 +597,12 @@ def test_populated_m2_database_upgrades_to_s0003_without_exposing_archives(kind_
     assert report["status"] == "verified"
     with db.read() as connection:
         before = {name: connection.execute(select(func.count()).select_from(table)).scalar()
-                  for name, table in schema.metadata.tables.items() if name not in schema.M3_TABLES}
-    assert migrate.upgrade(db) == "s0003_auth"
-    assert migrate.upgrade(db) == "s0003_auth"  # idempotent
+                  for name, table in schema.metadata.tables.items() if name not in schema.M3_TABLES + schema.M5_TABLES}
+    assert migrate.upgrade(db) == migrate.head()
+    assert migrate.upgrade(db) == migrate.head()  # idempotent
     with db.read() as connection:
         after = {name: connection.execute(select(func.count()).select_from(table)).scalar()
-                 for name, table in schema.metadata.tables.items() if name not in schema.M3_TABLES}
+                 for name, table in schema.metadata.tables.items() if name not in schema.M3_TABLES + schema.M5_TABLES}
         m3 = {name: connection.execute(select(func.count()).select_from(schema.metadata.tables[name])).scalar()
               for name in schema.M3_TABLES}
     assert after == before and before["archive_matches"] > 0 and not any(m3.values())

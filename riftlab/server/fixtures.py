@@ -86,6 +86,18 @@ def _timeline(detail, rng):
     return {"metadata": detail["metadata"], "info": {"frameInterval": 60_000, "frames": frames}}
 
 
+def generate(*, matches=24, seed=7, social=False, rng=None):
+    """Yield ``(number, match_id, detail, timeline_or_None)`` exactly as ``build`` stores them, so the synthetic Riot
+    service (``riftlab.server.sync.mock_riot``) serves the same bytes for matches a staging archive already holds."""
+    rng = rng or random.Random(seed)
+    for number in range(1, matches + 1):
+        match_id = f"ST1_{number:010d}"
+        detail = _detail(match_id, number, rng, "BOTTOM" if number % 3 else "UTILITY", 420 if number % 4 else 440,
+                         social=social)
+        timeline = _timeline(detail, rng) if number % 6 else None  # some matches deliberately have no timeline
+        yield number, match_id, detail, timeline
+
+
 def build(path: Path, *, matches=24, seed=7, social=False, first=1):
     """Create a synthetic SQLite archive at ``path`` (which must not exist). Returns a summary.
 
@@ -105,11 +117,7 @@ def build(path: Path, *, matches=24, seed=7, social=False, first=1):
     with closing(connect(path)) as db:
         archive = Archive(db, settings)
         archive.remember_account(Account(puuid=OWNER_PUUID, gameName="Staging Owner", tagLine="TEST"))
-        for number in range(1, matches + 1):
-            match_id = f"ST1_{number:010d}"
-            detail = _detail(match_id, number, rng, "BOTTOM" if number % 3 else "UTILITY", 420 if number % 4 else 440,
-                             social=social)
-            timeline = _timeline(detail, rng) if number % 6 else None  # some matches deliberately have no timeline
+        for number, match_id, detail, timeline in generate(matches=matches, rng=rng, social=social):
             if number < first:
                 continue
             archive.enqueue(OWNER_PUUID, [match_id])

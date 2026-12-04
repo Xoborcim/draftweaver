@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import time
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 
 
 def main(argv=None):
@@ -150,7 +150,31 @@ def main(argv=None):
     m4 = commands.add_parser("m4-check", help="Run the M4 connected-desktop API checks (synthetic identities)")
     m4.add_argument("--base-url", default="http://api:8443")
     m4.add_argument("--report", type=Path)
+    m5 = commands.add_parser("m5-check", help="Run the M5 synchronization checks against the API and mock Riot (synthetic)")
+    m5.add_argument("--base-url", default="http://api:8443")
+    m5.add_argument("--mock-url", default="http://mock-riot:8099")
+    m5.add_argument("--report", type=Path)
+    sy = commands.add_parser("sync", help="M5 match synchronization: status and the live-collection switch (operator only)")
+    sy_commands = sy.add_subparsers(dest="sync_command", required=True)
+    sy_commands.add_parser("status", help="Collection mode, queue and Riot budget (no key, no identifiers)")
+    live_on = sy_commands.add_parser("activate-live", help="Allow real Riot collection (requires RIFTLAB_RIOT_COLLECTION=live)")
+    live_on.add_argument("--approved-by", required=True, help="Who approved activation (recorded in the audit log)")
+    live_on.add_argument("--yes", action="store_true", help="Confirm; without it nothing changes")
+    sy_commands.add_parser("deactivate-live", help="Stop real Riot collection immediately (queued jobs wait, nothing is lost)")
+    mock = commands.add_parser("mock-riot", help="Serve the synthetic Riot API for staging (never real data, never a real key)")
+    mock.add_argument("--host", default="0.0.0.0")
+    mock.add_argument("--port", type=int, default=8099)
+    mock.add_argument("--matches", type=int, default=24)
+    mock.add_argument("--seed", type=int, default=7)
+    mock.add_argument("--enforce-limits", action="store_true", help="Answer 429 like Riot when the configured limits are exceeded")
     args = parser.parse_args(argv)
+
+    if args.command == "mock-riot":  # no database, no secrets
+        import uvicorn
+        from riftlab.server.sync.mock_riot import MockRiot
+        server = MockRiot(matches=args.matches, seed=args.seed, social=True, enforce_limits=args.enforce_limits)
+        uvicorn.run(server.asgi_app(), host=args.host, port=args.port, log_level="warning", access_log=False)
+        return 0
 
     import os
     from riftlab.server import preflight
@@ -216,6 +240,8 @@ def main(argv=None):
     from riftlab.server.db import Database, migrate, schema, utcnow
     database = Database(config.database_url)
     try:
+        if args.command == "sync":
+            return _sync_command(args, config, database)
         if args.command == "migrate":
             revision = migrate.upgrade(database)
             event(log, "migrations applied", revision=revision, database=config.redacted_url())
@@ -404,6 +430,14 @@ def main(argv=None):
                 args.report.write_text(text_, encoding="utf-8")
             print(text_)
             return 0 if report["ok"] else 1
+        if args.command == "m5-check":
+            from riftlab.server import m5check
+            report = m5check.run(database, args.base_url, args.mock_url)
+            text_ = json.dumps(report, indent=1, default=str)
+            if args.report:
+                args.report.write_text(text_, encoding="utf-8")
+            print(text_)
+            return 0 if report["ok"] else 1
         if args.command == "secrets-check":
             from riftlab.server.config import SECRET_NAMES
             print(json.dumps({name: (config.secrets_dir / name).is_file() for name in sorted(SECRET_NAMES)}))
@@ -463,3 +497,48 @@ def _auth(args, database):
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def _sync_command(args, config, database):
+    """Operator controls for M5 collection. Activation is a deliberate, audited step separate from configuration:
+    ``RIFTLAB_RIOT_COLLECTION=live`` alone never makes a Riot request."""
+    from riftlab.server.auth import audit
+    from riftlab.server.db import schema, utcnow
+    from riftlab.server.sync import riot_api
+    from riftlab.server.sync.limiter import Budget
+    if args.sync_command == "status":
+        with database.read() as connection:
+            queue = connection.execute(select(schema.jobs.c.kind, schema.jobs.c.state, func.count())
+                                       .where(schema.jobs.c.kind.like("sync_%"),
+                                              schema.jobs.c.state.in_(("queued", "running")))
+                                       .group_by(schema.jobs.c.kind, schema.jobs.c.state)).all()
+        print(json.dumps({"configured": config.riot_collection, "mode": riot_api.collection_mode(config, database),
+                          "activated": bool(riot_api.activation(database)),
+                          "queue": [{"kind": k, "state": s, "count": n} for k, s, n in queue],
+                          "budget": Budget.from_config(database, config).diagnostics()}, default=str))
+        return 0
+    if args.sync_command == "activate-live":
+        if config.riot_collection != "live":
+            print(json.dumps({"activated": False, "reason": "RIFTLAB_RIOT_COLLECTION is not 'live'"}))
+            return 2
+        if config.environment != "production":
+            print(json.dumps({"activated": False, "reason": "live collection is only activated in production"}))
+            return 2
+        if not args.yes:
+            print(json.dumps({"activated": False, "reason": "add --yes to confirm"}))
+            return 2
+        with database.transaction() as connection:
+            database.upsert(connection, schema.server_settings, {
+                "key": riot_api.ACTIVATION_KEY, "value": {"at": utcnow().isoformat(), "approved_by": args.approved_by}},
+                keys=("key",))
+            audit.record(connection, "sync.live_activated", details={"approved_by": args.approved_by})
+        print(json.dumps({"activated": True, "mode": riot_api.collection_mode(config, database)}))
+        return 0
+    if args.sync_command == "deactivate-live":
+        with database.transaction() as connection:
+            connection.execute(delete(schema.server_settings).where(
+                schema.server_settings.c.key == riot_api.ACTIVATION_KEY))
+            audit.record(connection, "sync.live_deactivated")
+        print(json.dumps({"activated": False, "mode": riot_api.collection_mode(config, database)}))
+        return 0
+    return 2

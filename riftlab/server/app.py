@@ -42,6 +42,8 @@ def create_server_app(config, database: Database | None = None, *, pepper: str |
                                  family_ttl_days=config.family_ttl_days)
     app.state.groups = GroupService(database, digester)
     app.state.analytics = ProtectedAnalytics(database, limiter, concurrency=config.analytics_concurrency)
+    from riftlab.server.sync.service import SyncService
+    app.state.sync = SyncService(database, config, limiter)
 
     @app.middleware("http")
     async def security_headers(request, call_next):
@@ -51,7 +53,8 @@ def create_server_app(config, database: Database | None = None, *, pepper: str |
         response.headers["referrer-policy"] = "no-referrer"
         return response
 
-    install(app, config, database, auth=app.state.auth, groups=app.state.groups, analytics=app.state.analytics)
+    install(app, config, database, auth=app.state.auth, groups=app.state.groups, analytics=app.state.analytics,
+            sync=app.state.sync)
     app.add_middleware(BodyLimit)
 
     @app.get("/v1/compat")

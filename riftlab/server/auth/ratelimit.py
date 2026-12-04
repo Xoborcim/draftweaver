@@ -22,6 +22,9 @@ LIMITS = {  # bucket: (allowed events, window seconds)
     "refresh_client": (60, 60),
     "api_user": (240, 60),
     "analytics_user": (120, 60),  # M4: one desktop screen makes 2-5 computations; CPU is bounded by the semaphore
+    "sync_request": (10, 600),    # M5: manual refreshes per user (duplicates share one job anyway)
+    "sync_post_game": (12, 3600),  # M5: completed-game reports per user (a game lasts at least ~15 minutes)
+    "sync_backfill": (5, 3600),    # M5: administrator backfill requests per user
 }
 
 

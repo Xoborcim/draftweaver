@@ -1,9 +1,20 @@
 """Background worker: heartbeat, persistent job queue, cancellation, retry and graceful shutdown.
 
-Job kinds: infrastructure checks (``ping``, ``db_check``) and the M2 data jobs in ``riftlab.server.jobs``
-(``archive_import``, ``derive_analytics``, ``analytics_warm``, ``backup``). Riot collection is not part of M2. The
-worker is the only process that can read the Riot key (``ServerConfig.riot_api_key``), and it reports only whether a
-key is configured, never the key itself.
+Job kinds: infrastructure checks (``ping``, ``db_check``), the M2 data jobs in ``riftlab.server.jobs``
+(``archive_import``, ``derive_analytics``, ``analytics_warm``, ``backup``) and the M5 synchronization jobs in
+``riftlab.server.sync.jobs``. The worker is the only process that can read the Riot key
+(``ServerConfig.riot_api_key``), and it reports only whether a key is configured, never the key itself.
+
+M5 additions:
+
+* ``Deferred``: a handler asks to run again later (Match-V5 has not published the match yet, the shared Riot budget
+  is used up, the account is locked by another job, a backfill slice ended). The job goes back to the queue with
+  ``not_before`` and an optional new payload, and the deferral does not use up one of its bounded attempts.
+* ``Terminal``: a clear, final failure with a short reason (no retries).
+* Ordinary failures retry with exponential backoff and jitter (``RIFTLAB_RETRY_DELAYS`` ±25%).
+* Recovery: jobs left ``running`` by a worker whose heartbeat is stale (crash, restart, power loss) are put back in
+  the queue (or cancelled, if cancellation was requested), and their synchronization locks are released.
+* A scheduler thread, separate from the heartbeat thread, recovers interrupted jobs and enqueues periodic work.
 """
 
 from __future__ import annotations
@@ -15,6 +26,7 @@ import signal
 import socket
 import threading
 import time
+import random
 import uuid
 
 from sqlalchemy import func, select, update
@@ -27,6 +39,30 @@ from riftlab.server import resources
 log = logging.getLogger("riftlab.worker")
 RETRY_DELAYS = (30, 120, 600)
 CANCELLED = object()
+MAX_DEFERRALS = 2000
+SCHEDULER_SECONDS = 30.0
+
+
+class Deferred(Exception):
+    """Run this job again after ``seconds``; does not count as a failed attempt."""
+
+    def __init__(self, seconds, reason, payload=None):
+        super().__init__(reason)
+        self.seconds, self.reason, self.payload = max(0.0, float(seconds)), reason, payload
+
+
+class Terminal(Exception):
+    """A final failure with a safe, short reason. Never retried."""
+
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
+def backoff(delays, attempt, rng=random.random):
+    """Exponential delay for ``attempt`` (1-based) from ``delays``, with ±25% jitter."""
+    base = delays[min(attempt, len(delays)) - 1]
+    return base * (0.75 + 0.5 * rng())
 # Expensive kinds never run concurrently with each other, whatever the concurrency setting (M2 adds analytics kinds).
 EXCLUSIVE_KINDS = {"db_check", "archive_import", "derive_analytics", "analytics_warm", "meta_aggregate", "backfill",
                    "backup", "slow_test"}
@@ -43,8 +79,10 @@ class Worker:
         self.exclusive_running = False
         self.throttle_reason = None
         from riftlab.server.jobs import HANDLERS
+        from riftlab.server.sync.jobs import HANDLERS as SYNC_HANDLERS
         self.handlers = {"ping": self._ping, "db_check": self._db_check,
-                         **{kind: (lambda job, handler=handler: handler(self, job)) for kind, handler in HANDLERS.items()}}
+                         **{kind: (lambda job, handler=handler: handler(self, job))
+                            for kind, handler in {**HANDLERS, **SYNC_HANDLERS}.items()}}
         if config.test_jobs:  # staging acceptance tests only; never enabled in production configuration
             self.handlers.update(fail_test=self._fail_test, log_test=self._log_test, slow_test=self._slow_test)
 
@@ -78,6 +116,19 @@ class Worker:
 
         beater = threading.Thread(target=beat, name="heartbeat", daemon=True)
         beater.start()
+        self.recover_interrupted()
+
+        def schedule():  # periodic work and recovery; never blocks the heartbeat
+            while not self.stop_event.wait(SCHEDULER_SECONDS):
+                try:
+                    self.recover_interrupted()
+                    from riftlab.server.sync.jobs import schedule_periodic
+                    schedule_periodic(self)
+                except Exception as error:
+                    event(log, "scheduler failed", logging.WARNING, error=type(error).__name__)
+
+        scheduler = threading.Thread(target=schedule, name="scheduler", daemon=True)
+        scheduler.start()
         def runner():
             while not self.stop_event.is_set():
                 try:
@@ -139,19 +190,67 @@ class Worker:
                 raise NotImplementedError(f"Job kind {job['kind']!r} is not available in this server version.")
             result = handler(job)
             self._finish(job["id"], "cancelled" if result == CANCELLED else "done", result=None if result == CANCELLED else result)
+        except Deferred as deferral:
+            self._defer(job, deferral)
+        except Terminal as error:
+            self._finish(job["id"], "failed", error=f"{error.kind}: {error}")
+            event(log, "job failed permanently", logging.WARNING, job_id=job["id"], kind=job["kind"], reason=error.kind)
         except NotImplementedError as error:
             self._finish(job["id"], "failed", error=str(error))
         except Exception as error:
             attempts = job["attempts"]
             if attempts < job["max_attempts"]:
-                delays = self.config.retry_delays or RETRY_DELAYS
-                delay = delays[min(attempts, len(delays)) - 1]
+                delay = backoff(self.config.retry_delays or RETRY_DELAYS, attempts)
                 self._finish(job["id"], "queued", error=f"{type(error).__name__}", not_before=utcnow() + timedelta(seconds=delay))
             else:
                 self._finish(job["id"], "failed", error=f"{type(error).__name__}")
             event(log, "job failed", logging.WARNING, job_id=job["id"], kind=job["kind"], attempt=attempts,
                   error=type(error).__name__)
         return True
+
+    def _defer(self, job, deferral):
+        payload = dict(deferral.payload if deferral.payload is not None else job["payload"] or {})
+        payload["_deferrals"] = int(payload.get("_deferrals", 0)) + 1
+        if payload["_deferrals"] > MAX_DEFERRALS:
+            self._finish(job["id"], "failed", error="deferred too often: " + deferral.reason)
+            return
+        with self.database.transaction() as connection:
+            connection.execute(update(schema.jobs).where(schema.jobs.c.id == job["id"]).values(
+                state="queued", attempts=schema.jobs.c.attempts - 1, claimed_by=None, payload=payload,
+                error=None, not_before=utcnow() + timedelta(seconds=deferral.seconds), updated_at=utcnow()))
+
+    def recover_interrupted(self):
+        """Requeue jobs that a stopped or crashed worker left ``running``. Returns how many were recovered."""
+        j, hb = schema.jobs, schema.worker_heartbeat
+        stale = utcnow() - timedelta(seconds=self.config.worker_stale_seconds)
+        with self.database.transaction() as connection:
+            live = set(connection.execute(select(hb.c.worker_id).where(hb.c.beat_at >= stale,
+                                                                       hb.c.state != "stopped")).scalars())
+            live.add(self.worker_id)
+            orphans = connection.execute(select(j.c.id, j.c.attempts, j.c.max_attempts, j.c.cancel_requested,
+                                                j.c.claimed_by).where(j.c.state == "running")).all()
+            recovered = 0
+            for row in orphans:
+                if row.claimed_by in live:
+                    continue
+                if row.cancel_requested:
+                    state, error = "cancelled", None
+                elif row.attempts >= row.max_attempts:
+                    state, error = "failed", "interrupted: worker stopped during the last attempt"
+                else:
+                    state, error = "queued", "interrupted"
+                connection.execute(update(j).where(j.c.id == row.id, j.c.state == "running").values(
+                    state=state, claimed_by=None, error=error, not_before=None, updated_at=utcnow()))
+                recovered += 1
+            locks = schema.sync_locks
+            running = {f"job:{job_id}" for job_id in connection.execute(
+                select(j.c.id).where(j.c.state == "running")).scalars()}
+            for key, holder in connection.execute(select(locks.c.key, locks.c.holder)).all():
+                if holder not in running:
+                    connection.execute(locks.delete().where(locks.c.key == key, locks.c.holder == holder))
+        if recovered:
+            event(log, "interrupted jobs recovered", count=recovered)
+        return recovered
 
     def _finish(self, job_id, state, *, result=None, error=None, not_before=None):
         with self.database.transaction() as connection:

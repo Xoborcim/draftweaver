@@ -40,13 +40,13 @@ def config(db, role="worker", secrets=None, **extra):
 # ---------------------------------------------------------------------------------------------- migrations
 
 def test_migrations_reach_head_and_match_declared_schema(database):
-    assert migrate.current(database) == migrate.head() == "s0003_auth"
+    assert migrate.current(database) == migrate.head() == "s0004_sync"
     with database.read() as connection:
         context = MigrationContext.configure(connection, opts={
             "compare_type": False, "include_name": lambda name, kind, _parent: name != "server_alembic_version"})
         diff = compare_metadata(context, schema.metadata)
     assert diff == []  # a schema change without a migration fails here
-    assert migrate.upgrade(database) == "s0003_auth"  # idempotent
+    assert migrate.upgrade(database) == "s0004_sync"  # idempotent
 
 
 # ------------------------------------------------------------------------------------------- dialect ops
@@ -619,7 +619,8 @@ def test_dev3_scripts_check_tmpfs_and_backups():
     smoke = (ROOT / "deploy" / "staging" / "smoke-test.sh").read_text(encoding="utf-8")
     assert "tools /work tmpfs owned by" in smoke and "worker /backups bind mount writable" in smoke
     env = (ROOT / "deploy" / "staging" / "staging.env").read_text(encoding="utf-8")
-    assert "STAGING_IMAGE_TAG=0.8.0-dev2" in env  # current staging image (M4)
+    assert "STAGING_IMAGE_TAG=0.9.0-dev1" in env  # current staging image (M5)
+    assert "RIFTLAB_RIOT_COLLECTION=mock" in env and "RIFTLAB_RIOT_COLLECTION=live" not in env
     for path in (STAGING_COMPOSE, PRODUCTION_COMPOSE, ROOT / "deploy" / "Dockerfile"):
         text = path.read_text(encoding="utf-8")
         assert "mode=1777" not in text and "mode=0777" not in text and "chmod 777" not in text

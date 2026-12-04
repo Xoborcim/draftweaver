@@ -434,3 +434,86 @@ Index("uq_league_account_links_main", league_account_links.c.user_id, unique=Tru
 M3_TABLES = ("auth_users", "auth_groups", "auth_memberships", "auth_invitations", "auth_devices", "auth_sessions",
              "auth_rate_limits", "auth_audit_events", "league_accounts", "league_account_names",
              "group_league_accounts", "league_account_links")
+
+# === M5: automatic match synchronization (docs/selfhosted/17-m5-design.md) =====================================
+# Personal collection state only. Population-level collection (patch statistics, benchmarks, matchups) is reserved for
+# future ``population_*`` tables and never shares these tables or the personal ``archive_*`` tables.
+# No secrets are stored: the Riot key stays in the worker's secret file; rate windows hold only numbers.
+sync_accounts = Table(  # per tracked League account: synchronization progress, coverage and retry state
+    "sync_accounts", metadata,
+    _ref("account_id", "league_accounts"),
+    Column("state", String(16), nullable=False),                          # idle | queued | running | retrying | error
+    _when("last_attempt_at"), _when("last_success_at"),
+    Column("newest_match_id", String(40), nullable=True), Column("newest_started_ms", BigInteger, nullable=True),
+    Column("oldest_started_ms", BigInteger, nullable=True),
+    Column("last_new_matches", Integer, nullable=False, server_default=text("0")),
+    Column("backfill_state", String(16), nullable=False, server_default=text("'none'")),  # none|running|complete|limit
+    Column("backfill_offset", Integer, nullable=False, server_default=text("0")),
+    Column("backfill_target", Integer, nullable=False, server_default=text("0")),
+    Column("backfill_imported", Integer, nullable=False, server_default=text("0")),
+    Column("retry_count", Integer, nullable=False, server_default=text("0")),
+    _when("next_retry_at"),
+    Column("last_error_kind", String(24), nullable=True),                 # network|rate_limited|riot_unavailable|...
+    _when("last_error_at"),
+    _when("updated_at", nullable=False),
+    PrimaryKeyConstraint("account_id"),
+    ForeignKeyConstraint(["account_id"], ["league_accounts.id"]),
+)
+sync_group_settings = Table(  # per group and tracked account: what the group's administrators allow
+    "sync_group_settings", metadata,
+    _ref("group_id", "auth_groups"), _ref("account_id", "league_accounts"),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    Column("periodic", Boolean, nullable=False, server_default=text("true")),
+    Column("members_may_refresh", Boolean, nullable=False, server_default=text("false")),
+    Column("backfill_max_matches", Integer, nullable=False, server_default=text("200")),
+    _ref("updated_by", "auth_users", nullable=True), _when("updated_at", nullable=False),
+    PrimaryKeyConstraint("group_id", "account_id"),
+    ForeignKeyConstraint(["group_id"], ["auth_groups.id"]), ForeignKeyConstraint(["account_id"], ["league_accounts.id"]),
+    ForeignKeyConstraint(["updated_by"], ["auth_users.id"]),
+)
+sync_requests = Table(  # who asked for which synchronization; the API exposes these, never job rows or payloads
+    "sync_requests", metadata, _id(),
+    Column("public_id", String(32), nullable=False, unique=True),
+    _ref("job_id", "job_queue"), _ref("group_id", "auth_groups"), _ref("account_id", "league_accounts"),
+    _ref("requested_by", "auth_users"),
+    Column("kind", String(16), nullable=False),                           # refresh | backfill | post_game
+    _when("created_at", nullable=False),
+    ForeignKeyConstraint(["job_id"], ["job_queue.id"]), ForeignKeyConstraint(["group_id"], ["auth_groups.id"]),
+    ForeignKeyConstraint(["account_id"], ["league_accounts.id"]), ForeignKeyConstraint(["requested_by"], ["auth_users.id"]),
+)
+Index("ix_sync_requests_account", sync_requests.c.account_id, sync_requests.c.created_at)
+sync_locks = Table(  # short leases: one synchronization per account, one fetch per match, across workers
+    "sync_locks", metadata,
+    Column("key", String(64), primary_key=True),                          # account:<id> | match:<match_id>
+    Column("holder", String(96), nullable=False),
+    _when("expires_at", nullable=False),
+)
+sync_resource_retries = Table(  # details and timelines Riot has not served yet (delayed availability, transient errors)
+    "sync_resource_retries", metadata,
+    Column("match_id", String(40), nullable=False), Column("kind", String(16), nullable=False),
+    _ref("account_id", "league_accounts"),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    _when("next_at", nullable=False), _when("first_seen_at", nullable=False),
+    Column("last_reason", String(24), nullable=True),
+    PrimaryKeyConstraint("match_id", "kind"),
+)
+Index("ix_sync_resource_retries_due", sync_resource_retries.c.next_at)
+riot_rate_windows = Table(  # the shared Riot budget: one row per routing value, scope and window length
+    "riot_rate_windows", metadata,
+    Column("routing", String(16), nullable=False),                        # americas | europe | asia | sea | na1 ...
+    Column("scope", String(32), nullable=False),                          # app | method:<name>
+    Column("period", Integer, nullable=False),                            # seconds
+    Column("capacity", Integer, nullable=False),
+    Column("source", String(8), nullable=False),                          # default | header
+    Column("window_start", Float, nullable=False), Column("used", Integer, nullable=False),
+    Column("cooldown_until", Float, nullable=True), Column("cooldown_reason", String(24), nullable=True),
+    PrimaryKeyConstraint("routing", "scope", "period"),
+)
+
+M5_TABLES = ("sync_accounts", "sync_group_settings", "sync_requests", "sync_locks", "sync_resource_retries",
+             "riot_rate_windows")
+# Queue deduplication: at most one queued or running job per key (refresh of an account, fetch of a match, ...).
+jobs.append_column(Column("dedupe_key", String(96), nullable=True))
+Index("uq_job_queue_dedupe", jobs.c.dedupe_key, unique=True,
+      postgresql_where=text("dedupe_key IS NOT NULL AND state IN ('queued', 'running')"),
+      sqlite_where=text("dedupe_key IS NOT NULL AND state IN ('queued', 'running')"))
