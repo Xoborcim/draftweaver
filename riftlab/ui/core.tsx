@@ -10,6 +10,9 @@ type Bridge = {
   onConnection(listener: (state: Connection) => void): () => void;
   selectArchive(): Promise<boolean>; credential(): Promise<boolean>; exportDirectory(): Promise<string | null>;
   overlayPreview(on: boolean): Promise<boolean>; displays(): Promise<Record<string, any>[]>; overlayStatus(): Promise<Record<string, any>>;
+  postGame(change?: Record<string, any>): Promise<Record<string, any>>;
+  onPostGame(listener: (event: Record<string, any>) => void): () => void;
+  onNavigate(listener: (path: string) => void): () => void;
 };
 declare global { interface Window { riftlab: Bridge } }
 

@@ -18,4 +18,15 @@ contextBridge.exposeInMainWorld("riftlab", {
   overlayPreview: (on: boolean) => ipcRenderer.invoke("riftlab:overlay-preview", on),
   displays: () => ipcRenderer.invoke("riftlab:displays"),
   overlayStatus: () => ipcRenderer.invoke("riftlab:overlay-status"),
+  postGame: (change?: Record<string, unknown>) => ipcRenderer.invoke("riftlab:post-game", change),
+  onPostGame: (listener: (event: unknown) => void) => {
+    const handler = (_event: unknown, value: unknown) => listener(value);
+    ipcRenderer.on("riftlab:post-game", handler);
+    return () => ipcRenderer.removeListener("riftlab:post-game", handler);
+  },
+  onNavigate: (listener: (path: string) => void) => {
+    const handler = (_event: unknown, value: unknown) => { if (typeof value === "string" && value.startsWith("/review/")) listener(value); };
+    ipcRenderer.on("riftlab:navigate", handler);
+    return () => ipcRenderer.removeListener("riftlab:navigate", handler);
+  },
 });

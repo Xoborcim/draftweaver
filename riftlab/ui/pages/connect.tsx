@@ -9,9 +9,9 @@ import {
 } from "../core";
 import { useCrumbs } from "../router";
 
-type Diagnosis = { kind: string; title: string; detail: string; hint?: string };
-const when = (iso?: string | null) => iso ? dateTime(Date.parse(iso)) : "—";
-const errorOf = (error: any): Diagnosis => ({ kind: error?.kind ?? "error", title: TITLES[error?.kind] ?? "Request failed", detail: error?.message ?? String(error) });
+export type Diagnosis = { kind: string; title: string; detail: string; hint?: string };
+export const when = (iso?: string | null) => iso ? dateTime(Date.parse(iso)) : "—";
+export const errorOf = (error: any): Diagnosis => ({ kind: error?.kind ?? "error", title: TITLES[error?.kind] ?? "Request failed", detail: error?.message ?? String(error) });
 const TITLES: Record<string, string> = {
   invalid_credentials: "Sign-in failed", rate_limited: "Too many attempts", invalid_request: "Check the form", conflict: "Already exists",
   forbidden: "No permission", not_found: "Not found", unreachable: "Server unreachable", timeout: "Connection timed out", tls: "Invalid certificate",
@@ -20,14 +20,14 @@ const TITLES: Record<string, string> = {
   password_change_required: "Password change required", session_revoked: "Session ended", device_revoked: "Device revoked",
 };
 
-function Diagnostic({ diagnosis, testid = "diagnosis" }: { diagnosis: Diagnosis | null; testid?: string }) {
+export function Diagnostic({ diagnosis, testid = "diagnosis" }: { diagnosis: Diagnosis | null; testid?: string }) {
   if (!diagnosis) return null;
   return <div className="failure state-error diagnosis" role="alert" data-testid={testid} data-kind={diagnosis.kind}>
     <strong>{diagnosis.title}</strong><p>{diagnosis.detail}</p>{diagnosis.hint && <p className="fine">{diagnosis.hint}</p>}</div>;
 }
 
 /** Run an async action with busy and error state; errors are shown, never thrown into React. */
-function useAction() {
+export function useAction() {
   const [busy, setBusy] = useState(false), [error, setError] = useState<Diagnosis | null>(null);
   const run = async <T,>(work: () => Promise<T>): Promise<T | undefined> => {
     setBusy(true); setError(null);
@@ -184,7 +184,7 @@ function InviteForm({ busy, run }: { busy: boolean; run: Run }) {
 /* ======================================================================================== account */
 
 /** Load a server resource through the account/admin allowlist; distinct loading, error and empty states. */
-function useRemote<T = Row>(path: string | null, deps: unknown[] = []) {
+export function useRemote<T = Row>(path: string | null, deps: unknown[] = []) {
   const [state, setState] = useState<{ data?: T; error?: Diagnosis; busy: boolean }>({ busy: !!path });
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -197,7 +197,7 @@ function useRemote<T = Row>(path: string | null, deps: unknown[] = []) {
   return { ...state, reload: () => setTick(t => t + 1) };
 }
 
-function RemoteBlock<T>({ state, children, label }: { state: { data?: T; error?: Diagnosis; busy: boolean; reload(): void }; children(data: T): React.ReactNode; label?: string }) {
+export function RemoteBlock<T>({ state, children, label }: { state: { data?: T; error?: Diagnosis; busy: boolean; reload(): void }; children(data: T): React.ReactNode; label?: string }) {
   if (state.error) return <Failure error={state.error.detail} kind={state.error.kind} retry={state.reload} />;
   if (state.data === undefined) return <Loading label={label} rows={2} />;
   return <>{children(state.data)}</>;

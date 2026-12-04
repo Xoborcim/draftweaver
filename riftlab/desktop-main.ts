@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, safeStorage, screen, session as electronSession } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, protocol, safeStorage, screen, session as electronSession } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,6 +13,7 @@ import { SessionVault } from "./desktop/vault";
 import { pinVerdict } from "./desktop/pin";
 import { runConnectedE2E } from "./desktop/e2e";
 import { dataRequestAllowed, remoteAllowed } from "./desktop/allowlist";
+import { cleanPrefs, PostGameEvent, PostGamePrefs, PostGameWatcher } from "./desktop/postgame";
 
 const project = process.env.RIFTLAB_PROJECT || resolve(__dirname, "..", "..");
 const python = join(project, ".venv", "Scripts", "python.exe");
@@ -175,6 +176,73 @@ ipcMain.handle("riftlab:remote", async (event, method, path, body) => {
 });
 
 ipcMain.handle("riftlab:connection", event => { trusted(event); return connection?.state() ?? null; });
+
+/* ------------------------------------------------------------------------------------------ post-game review
+ * Connected mode only. When the local live collector reports a finished game, the account the League client actually
+ * reported is mapped to one of the user's own verified accounts and a narrow post-game request goes to the server
+ * (account, group, start time, duration: no telemetry, no LCU data). Once the server has verified the match, the
+ * desktop offers its review. Nothing pops up while another game is running. Preferences are local to this PC. */
+const prefsPath = () => join(app.getPath("userData"), "post-game.json");
+const reportedPath = () => join(app.getPath("userData"), "post-game-reported.json");
+let postGamePrefs: PostGamePrefs = cleanPrefs(null);
+let postGameReported: string[] = [];
+let postGameTimer: NodeJS.Timeout | undefined;
+let postGameLast: PostGameEvent[] = [];
+const readJson = (path: string) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+const reported = {
+  has: (id: string) => postGameReported.includes(id),
+  add: (id: string) => {
+    postGameReported = [...postGameReported.filter(item => item !== id), id].slice(-500);
+    try { writeFileSync(reportedPath(), JSON.stringify(postGameReported)); } catch { /* best effort */ }
+  },
+};
+let watcher: PostGameWatcher | undefined;
+
+function openReview(event: PostGameEvent) {
+  if (!main || main.isDestroyed() || !event.matchId) return;
+  const go = async () => {
+    if (event.group && event.account) await connection?.select(event.group, event.account).catch(() => undefined);
+    main!.webContents.send("riftlab:navigate", "/review/" + encodeURIComponent(event.matchId!));
+  };
+  void go();
+}
+
+function postGameNotify(event: PostGameEvent) {
+  postGameLast = [event, ...postGameLast].slice(0, 20);
+  if (main && !main.isDestroyed()) main.webContents.send("riftlab:post-game", event);
+  if (event.kind !== "ready") return;
+  if (postGamePrefs.autoOpen) openReview(event);
+  else if (postGamePrefs.notify && Notification.isSupported()) {
+    const note = new Notification({ title: "Your match is ready to review", body: "The server verified your last game. Click to open the post-game review.", silent: true });
+    note.on("click", () => { main?.show(); openReview(event); });
+    note.show();
+  }
+}
+
+function startPostGame() {
+  postGamePrefs = cleanPrefs(readJson(prefsPath()));
+  const saved = readJson(reportedPath());
+  postGameReported = Array.isArray(saved) ? saved.filter(item => typeof item === "string").slice(-500) : [];
+  watcher = new PostGameWatcher({
+    local: path => request("GET", path), api: (method, path, body) => connection!.api(method, path, body),
+    connection: () => connection?.state() ?? null, prefs: () => postGamePrefs, reported, notify: postGameNotify,
+    allowSimulated: process.env.RIFTLAB_TEST_MODE === "1" && process.env.RIFTLAB_POSTGAME_SIMULATED === "1",
+  });
+  const tick = async () => {
+    try { await watcher!.tick(); } catch { /* the next tick retries */ }
+    postGameTimer = setTimeout(tick, Number(process.env.RIFTLAB_POSTGAME_POLL_MS) || 15000);
+  };
+  postGameTimer = setTimeout(tick, 3000);
+}
+
+ipcMain.handle("riftlab:post-game", (event, change?: unknown) => {
+  trusted(event);
+  if (change && typeof change === "object") {
+    postGamePrefs = cleanPrefs({ ...postGamePrefs, ...(change as object) });
+    try { writeFileSync(prefsPath(), JSON.stringify(postGamePrefs)); } catch { /* keep in memory */ }
+  }
+  return { prefs: postGamePrefs, recent: postGameLast, pending: watcher ? watcher.pending.size + watcher.held.length : 0 };
+});
 
 const text = (value: unknown, max: number) => {
   if (typeof value !== "string" || value.length > max) throw new RemoteError("invalid_request", "Invalid input.");
@@ -357,6 +425,7 @@ app.whenReady().then(async () => {
     main.webContents.on("will-navigate", event => event.preventDefault());
     await main.loadFile(join(__dirname, "index.html"));
     pollOverlay();
+    startPostGame();
     if (process.env.RIFTLAB_SMOKE_DIR) await smoke(main, process.env.RIFTLAB_SMOKE_DIR);
     if (process.env.RIFTLAB_TEST_MODE === "1" && process.env.RIFTLAB_E2E_PLAN) {
       await runConnectedE2E({ window: main, connection: connection!, plan: process.env.RIFTLAB_E2E_PLAN, local: request,

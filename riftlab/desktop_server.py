@@ -589,8 +589,11 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
 
     @app.get("/live/sessions")
     def live_sessions():
-        return [{key: row[key] for key in ("id", "state", "reason", "champion", "champion_display", "role", "game_mode",
-                                           "practice", "result", "start_wall_ms", "end_game_time", "match_id", "created_ms")}
+        # riot_id is the identity the League client reported for that game (local data; the main process uses it to
+        # find which of the user's own verified accounts played, never the account selected in the UI).
+        return [{key: row.get(key) for key in ("id", "state", "reason", "champion", "champion_display", "role",
+                                               "game_mode", "practice", "simulated", "result", "start_wall_ms",
+                                               "end_game_time", "match_id", "created_ms", "riot_id")}
                 for row in live.store.sessions(limit=100)]
 
     @app.get("/live/sessions/{session_id}")

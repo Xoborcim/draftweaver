@@ -24,6 +24,15 @@ const REMOTE_ALLOWED: [string, RegExp][] = [
   ["POST", new RegExp("^/v1/groups/" + ID + "/(?:invitations|accounts)$")],
   ["DELETE", new RegExp("^/v1/groups/" + ID + "/(?:invitations|accounts|claims)/" + ID + "$")],
   ["POST", new RegExp("^/v1/groups/" + ID + "/claims/" + ID + "/verify$")],
+  // M5 synchronization: status and refresh for accounts the server lets the caller see; administrators' controls
+  // (backfill, settings, overview) are separate routes the server refuses to members. The post-game request is made
+  // by the main process only and is not available to the renderer.
+  ["GET", new RegExp("^/v1/groups/" + ID + "/accounts/" + ID + "/sync(?:/settings)?$")],
+  ["POST", new RegExp("^/v1/groups/" + ID + "/accounts/" + ID + "/sync/(?:refresh|backfill)$")],
+  ["PATCH", new RegExp("^/v1/groups/" + ID + "/accounts/" + ID + "/sync/settings$")],
+  ["GET", new RegExp("^/v1/groups/" + ID + "/sync/overview$")],
+  ["GET", /^\/v1\/sync\/requests(?:\?limit=\d{1,2})?$/],
+  ["GET", new RegExp("^/v1/sync/requests/" + ID + "$")], ["POST", new RegExp("^/v1/sync/requests/" + ID + "/cancel$")],
 ];
 
 export const remoteAllowed = (method: unknown, path: unknown) =>

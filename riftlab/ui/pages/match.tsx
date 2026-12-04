@@ -3,8 +3,9 @@ import { AbilityIcon, ChampIcon, ChampName, ItemIcon, Items, RoleIcon, RuneIcon,
 import { LineChart, Versus } from "../charts";
 import {
   Async, Bar, Column, DataTable, Empty, Info, Missing, Panel, Row, ROLES, Stat, Tabs, Term, clock, cls, dateTime, duration, int, kilo,
-  num, pct, post, queueName, signed, useData, useToast, useWorkspace, invalidate,
+  num, pct, post, queueName, signed, useData, useToast, useWorkspace, invalidate, connected, useConnection,
 } from "../core";
+import { evaluateGoals, goalsFor } from "../../desktop/goals";
 import { Replay, MiniDeathMap, eventText } from "../map";
 import { Link, routes, useCrumbs, useRouter } from "../router";
 
@@ -93,10 +94,25 @@ function objectivesOf(team?: Row) {
     .filter(([, v]) => v && v.kills != null) as [string, Row][];
 }
 
+/** Training goals for this match. The local backend evaluates them itself; a server's match view carries none (training
+ *  data never leaves this PC), so in connected mode the local goals are read from this PC and evaluated here. */
+export function useMatchGoals(view: Row): { goals: Row[]; source: string | null; block: Row | null } {
+  const c = useConnection();
+  const serverView = connected(c) && !view.coaching?.goals?.length;
+  const training = useData<Row>(serverView ? "/training" : null);
+  return useMemo(() => {
+    if (!serverView) return { goals: view.coaching?.goals ?? [], source: view.coaching?.goals_source ?? null, block: view.coaching?.block ?? null };
+    const self = view.participants.find((p: Row) => p.is_self);
+    const goals = evaluateGoals(view.summary, goalsFor(training.data, self?.role));
+    return { goals, source: goals.length ? "local goals (this PC)" : null, block: null };
+  }, [view, serverView, training.data]);
+}
+
 function Overview({ view, meta }: { view: Row; meta?: Row }) {
   const { setParams } = useRouter();
   const self = view.participants.find((p: Row) => p.is_self);
   const coaching = view.coaching;
+  const goals = useMatchGoals(view);
   const own = view.teams.find((team: Row) => team.team_id === self?.team_id), enemy = view.teams.find((team: Row) => team.team_id !== self?.team_id);
   const deaths = view.deaths;
   return <div className="grid-main">
@@ -133,8 +149,8 @@ function Overview({ view, meta }: { view: Row; meta?: Row }) {
         </div>)}
       </Panel>
       <Panel title="Training goals" info="Each goal is evaluated for this single game. Block targets apply when the match counted toward a training block; otherwise the current goal version for this role is used.">
-        {coaching?.goals?.length ? <><p className="fine">{coaching.block ? "Training block · " + coaching.block.name : "Current " + (ROLES[self?.role] ?? "") + " targets"}</p>
-          <ul className="goal-list">{coaching.goals.map((g: Row) => <li key={g.goal} className={g.passed == null ? "na" : g.passed ? "ok" : "miss"}>
+        {goals.goals.length ? <><p className="fine">{goals.block ? "Training block · " + goals.block.name : "Current " + (ROLES[self?.role] ?? "") + " targets"}</p>
+          <ul className="goal-list" data-testid="match-goals">{goals.goals.map((g: Row) => <li key={g.goal} className={g.passed == null ? "na" : g.passed ? "ok" : "miss"}>
             <i>{g.passed == null ? "–" : g.passed ? "✓" : "✕"}</i><span>{g.label}</span><b>{goalValue(g)}</b><small>target {goalTarget(g)}</small></li>)}</ul></>
           : <Missing>No training targets for this role.</Missing>}
       </Panel>
@@ -416,17 +432,18 @@ function Segmented<T extends string>(props: { options: [T, React.ReactNode][]; v
 function CoachingTab({ view }: { view: Row }) {
   const coaching = view.coaching;
   const { setParams } = useRouter();
+  const goals = useMatchGoals(view);
   if (!coaching) return <Empty title="Coaching unavailable">This match is not in your summary index yet.</Empty>;
   return <div className="grid-main">
     <div className="col">
       <Panel title="Goals for this match">
-        {coaching.goals.length ? <div className="goal-columns">
+        {goals.goals.length ? <div className="goal-columns">
           {[["Achieved", true], ["Missed", false], ["Not measurable", null]].map(([label, state]) => {
-            const items = coaching.goals.filter((g: Row) => g.passed === state);
+            const items = goals.goals.filter((g: Row) => g.passed === state);
             return <div key={String(label)} className={cls("goal-col", state === true ? "ok" : state === false ? "miss" : "na")}><h3>{label as string} <small>{items.length}</small></h3>
               {items.map((g: Row) => <div key={g.goal} className="goal-item"><span>{g.label}</span><b>{goalValue(g)}</b><small>target {goalTarget(g)}</small></div>)}</div>; })}
         </div> : <Missing>No training targets apply to this role or match.</Missing>}
-        <p className="fine">Source: {coaching.goals_source ?? "none"}{coaching.block ? " · " + coaching.block.name : ""}.</p>
+        <p className="fine">Source: {goals.source ?? "none"}{goals.block ? " · " + goals.block.name : ""}.</p>
       </Panel>
       <Panel title="Replay-review candidates" info="Each recorded death, with facts observed around it. These are prompts for replay review — the archive cannot establish why a death happened.">
         {coaching.replay_candidates.length ? <ol className="candidates">{coaching.replay_candidates.map((c: Row, i: number) => <li key={i}>

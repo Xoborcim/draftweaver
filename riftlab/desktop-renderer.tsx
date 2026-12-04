@@ -32,7 +32,8 @@ const Home = { Overview: lazy(() => import("./ui/pages/home").then(m => ({ defau
 const Connect = { Page: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.ConnectPage }))),
   Account: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.AccountPage }))),
   Admin: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.AdminPage }))),
-  ServerData: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.ServerDataPage }))) };
+  DataSync: lazy(() => import("./ui/pages/datasync").then(m => ({ default: m.DataSyncPage }))) };
+const ReviewPage = lazy(() => import("./ui/pages/review").then(m => ({ default: m.ReviewPage })));
 
 const ICON: Row = {
   connection: "M5 12a7 7 0 0114 0M8.5 12a3.5 3.5 0 017 0M12 12v8M8 20h8", account: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21v-1a7 7 0 0114 0v1",
@@ -171,6 +172,7 @@ function Shell() {
     window.addEventListener("mouseup", mouse);
     return () => { window.removeEventListener("keydown", keys); window.removeEventListener("mouseup", mouse); };
   }, [collapsed, back, forward, go]);
+  useEffect(() => window.riftlab.onNavigate?.(to => { if (/^\/review\/[A-Za-z0-9_]+$/.test(to)) go(to); }), [go]);
   const path = location.path;
   const section = FLAT.find(([, , to]) => path === to || path.startsWith(to.split("/").slice(0, 2).join("/") + "/"));
   const showFilters = path === "/overview" || path.startsWith("/analytics") || path === "/champions";
@@ -196,7 +198,8 @@ function Shell() {
       case "compare": return <Misc.Compare />;
       case "overlay": return <Live.Page />;
       case "live": return second === "session" ? <Live.Report key={path} id={decodeURIComponent(path.split("/")[3] ?? "")} /> : <Live.Page />;
-      case "sync": return isConnected ? <Connect.ServerData /> : <Home.Sync sync={sync} />;
+      case "sync": return isConnected ? <Connect.DataSync /> : <Home.Sync sync={sync} />;
+      case "review": return <ReviewPage key={id} id={id} />;
       case "connect": return <Connect.Page />;
       case "account": return <Connect.Account />;
       case "admin": return <Connect.Admin />;
@@ -252,8 +255,15 @@ function App() {
       setConnection(state);
     };
     const unsubscribe = window.riftlab.onConnection(apply);
+    // A completed game was imported by the server: refresh views. The desktop shows its own notification (or nothing,
+    // per the post-game preferences); this toast is only for when the window is already in front.
+    const unsubscribePostGame = window.riftlab.onPostGame?.(event => {
+      if (event?.kind !== "ready") return;
+      invalidate("/"); setVersion(v => v + 1);
+      setToast("Your last game is ready to review.");
+    }) ?? (() => undefined);
     window.riftlab.connection().then(apply).catch(() => undefined);
-    return () => { live = false; unsubscribe(); };
+    return () => { live = false; unsubscribe(); unsubscribePostGame(); };
   }, []);
   useEffect(() => { scroller.current = document.getElementById("content"); });
   useEffect(() => {
