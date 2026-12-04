@@ -15,7 +15,7 @@ export function loadDraftDataset(path: string, expected = DRAFT_DATASET_SHA256):
   try {
     raw = gunzipSync(readFileSync(path), { maxOutputLength: 64 * 1024 * 1024 });
   } catch {
-    return { ok: false, error: "The bundled draft dataset is missing or damaged. Reinstall Draftweaver." };
+    return { ok: false, error: "The bundled draft dataset is missing or damaged. Reinstall the app." };
   }
   const sha256 = createHash("sha256").update(raw).digest("hex");
   if (sha256 !== expected) return { ok: false, error: "The bundled draft dataset failed its integrity check and was not loaded." };

@@ -14,7 +14,7 @@ import { pinVerdict } from "./desktop/pin";
 import { runConnectedE2E } from "./desktop/e2e";
 import { dataRequestAllowed, remoteAllowed } from "./desktop/allowlist";
 import { cleanPrefs, PostGameEvent, PostGamePrefs, PostGameWatcher } from "./desktop/postgame";
-import { DraftDataset, loadDraftDataset } from "./desktop/draft";
+import { loadDraftDataset } from "./desktop/draft";
 
 const project = process.env.RIFTLAB_PROJECT || resolve(__dirname, "..", "..");
 const python = join(project, ".venv", "Scripts", "python.exe");
@@ -164,11 +164,10 @@ ipcMain.handle("riftlab:request", async (event, method, path, body) => {
 });
 
 // Draft Buddy: the bundled, integrity-checked dataset (read once, kept in memory; no network, no game client).
-let draftDataset: DraftDataset | undefined;
+// Not cached here: the renderer keeps the parsed copy, so the 20 MB string is not held twice.
 ipcMain.handle("riftlab:draft-dataset", event => {
   trusted(event);
-  if (!draftDataset?.ok) draftDataset = loadDraftDataset(join(__dirname, "draft-data.json.gz"));
-  return draftDataset;
+  return loadDraftDataset(join(__dirname, "draft-data.json.gz"));
 });
 
 ipcMain.handle("riftlab:remote", async (event, method, path, body) => {

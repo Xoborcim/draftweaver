@@ -79,3 +79,33 @@ test("standalone local requests and the renderer share one allowlist (Insights i
   assert.equal(dataRequestAllowed("GET", "/insights?role=MIDDLE"), true);
   assert.equal(dataRequestAllowed("GET", "/draft"), false, "the draft dataset never goes through the local backend");
 });
+
+import { EMPTY_BOARD, draftMinimum, setBan, setPick, snapshotAge, takenChampions } from "../riftlab/ui/draft-board.ts";
+
+test("board: a champion is used at most once across picks and bans", () => {
+  let b = setPick(EMPTY_BOARD, "red", "MIDDLE", "Ahri");
+  assert.equal(setPick(b, "blue", "TOP", "Ahri"), b, "already picked by the other side");
+  assert.equal(setBan(b, 0, "Ahri"), b, "a picked champion cannot be banned");
+  b = setBan(b, 0, "Zed");
+  assert.equal(setPick(b, "blue", "MIDDLE", "Zed"), b, "a banned champion cannot be picked");
+  assert.deepEqual(setPick(b, "red", "MIDDLE", "Ahri"), b, "re-entering the same slot's champion is a no-op");
+  assert.equal(setPick(b, "red", "MIDDLE", "Syndra").red.MIDDLE, "Syndra", "replacing a slot frees its old champion");
+  assert.deepEqual([...takenChampions(b, "Ahri")].sort(), ["Zed"]);
+});
+
+test("board: bans stay compact and never exceed ten", () => {
+  let b = EMPTY_BOARD;
+  for (const c of ["A", "B", "C"]) b = setBan(b, b.bans.length, c);
+  b = setBan(b, 1, "");
+  assert.deepEqual(b.bans, ["A", "C"], "clearing a middle ban leaves no hole");
+  for (const c of "DEFGHIJK") b = setBan(b, b.bans.length, c);
+  assert.equal(b.bans.length, 10);
+  assert.equal(setBan(b, 10, "L"), b, "an eleventh ban is refused");
+  assert.equal(setBan(b, 10, ""), b);
+});
+
+test("minimum sample and snapshot age", () => {
+  assert.equal(draftMinimum(25000, 0.5), 125);
+  assert.equal(draftMinimum(1000, 0.5), 30, "never below 30 games");
+  assert.equal(snapshotAge([{ timestamp: 0 }, { timestamp: 86_400_000 }], 3 * 86_400_000).days, 2);
+});

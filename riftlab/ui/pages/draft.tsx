@@ -4,7 +4,8 @@ import { Empty, Panel, Row, cls, int } from "../core";
 import { useCrumbs } from "../router";
 // The recovered Draftweaver engine, vendored byte-for-byte (see draft/PROVENANCE.md).
 // @ts-ignore: plain ES module without types
-import { aggregate, recommend, recommendBans, rolePickMinimum, validateDataset } from "../../draft/engine.js";
+import { aggregate, recommend, recommendBans, validateDataset } from "../../draft/engine.js";
+import { Board, EMPTY_BOARD as EMPTY, MAX_BANS, REGION_NAMES, Side, draftMinimum, setBan as banAt, setPick as pickAt, snapshotAge, takenChampions } from "../draft-board";
 
 /* Draft Buddy (v1.0 K): manual draft planning only. The user enters picks and bans by hand; nothing is read from
    the League client. Recommendations come from the bundled 25,000-match snapshot (one patch, anonymous matches),
@@ -14,9 +15,6 @@ const ROLES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"] as const;
 const ROLE_NAMES: Record<string, string> = { TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Support" };
 const TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"];
 const WEIGHTS: [string, string][] = [["balanced", "Balanced"], ["lane", "Lane matchup"], ["team", "Team synergy"], ["blind", "Safe blind pick"]];
-type Side = "blue" | "red";
-type Board = { blue: Record<string, string>; red: Record<string, string>; bans: string[] };
-const EMPTY: Board = { blue: {}, red: {}, bans: [] };
 
 let cached: Promise<Row> | null = null;
 function loadDataset(): Promise<Row> {
@@ -28,11 +26,6 @@ function loadDataset(): Promise<Row> {
   return cached;
 }
 
-/** Age in whole days of the newest match in the snapshot. */
-export function snapshotAge(matches: Row[], now = Date.now()) {
-  const newest = matches.reduce((max, m) => Math.max(max, m.timestamp), 0);
-  return { newest, days: Math.floor((now - newest) / 86_400_000) };
-}
 
 export function DraftPage() {
   useCrumbs([{ label: "Draft Buddy" }], []);
@@ -56,7 +49,7 @@ function DraftPlanner({ dataset }: { dataset: Row }) {
   const age = useMemo(() => snapshotAge(dataset.matches), [dataset]);
   const agg = useMemo(() => aggregate(dataset, { queue: queue || undefined, cohort }), [dataset, queue, cohort]);
   const champions = useMemo(() => [...agg.picks.keys()].sort((a: string, b: string) => champLabel(a).localeCompare(champLabel(b))), [agg]);
-  const taken = new Set([...Object.values(board.blue), ...Object.values(board.red), ...board.bans].filter(Boolean));
+  const taken = takenChampions(board);
   // A champion must appear in this role in at least minRate% of the selected matches (the original Draftweaver
   // default, 0.5%), so rare off-role picks with a lucky handful of games do not top the list.
   const minGames = draftMinimum(agg.total, minRate);
@@ -64,13 +57,13 @@ function DraftPlanner({ dataset }: { dataset: Row }) {
     [agg, role, side, weights, minGames, board]);
   const bans = useMemo(() => recommendBans(agg, { side, minGames, blue: board.blue, red: board.red, bans: board.bans }).slice(0, 6),
     [agg, side, minGames, board]);
-  const setPick = (team: Side, r: string, value: string) => setBoard(b => ({ ...b, [team]: { ...b[team], [r]: value } }));
-  const setBan = (i: number, value: string) => setBoard(b => { const next = [...b.bans]; next[i] = value; return { ...b, bans: next.filter((x, j) => x || j < next.length - 1) }; });
+  const setPick = (team: Side, r: string, value: string) => setBoard(b => pickAt(b, team, r, value));
+  const setBan = (i: number, value: string) => setBoard(b => banAt(b, i, value));
 
   return <div className="page draft-page" data-testid="draft-page">
     <div className="review-banner draft-notice" role="note" data-testid="draft-notice">
       <strong>Historical data · patch {patch}</strong>
-      <span>{int(dataset.matches.length)} anonymous ranked matches ({(meta.requestedRegions ?? []).map((r: string) => r.toUpperCase().replace(/\d+$/, "")).join(", ")}),
+      <span>{int(dataset.matches.length)} anonymous ranked matches ({(meta.requestedRegions ?? []).map((r: string) => REGION_NAMES[r] ?? r.toUpperCase()).join(", ")}),
         newest {age.days} days old. Champion changes since patch {patch} are not reflected; use these figures as a starting point, not as current balance.</span>
     </div>
     <div className="review-banner" role="note" data-testid="draft-live-gate">
@@ -99,12 +92,12 @@ function DraftPlanner({ dataset }: { dataset: Row }) {
         {ROLES.map(r => <div key={r} className={cls("draft-slot", team === side && r === role && "mine")}>
           <RoleIcon role={r} />
           {board[team][r] ? <ChampIcon name={board[team][r]} size={24} link={false} /> : <span className="asset fallback" style={{ width: 24, height: 24 }} />}
-          <ChampionInput value={board[team][r] ?? ""} onChange={v => setPick(team, r, v)} champions={champions} testid={`draft-${team}-${r}`} />
+          <ChampionInput value={board[team][r] ?? ""} onChange={v => setPick(team, r, v)} champions={champions} taken={takenChampions(board, board[team][r])} testid={`draft-${team}-${r}`} />
         </div>)}
       </Panel>)}
       <Panel title="Bans" className="draft-bans">
-        {Array.from({ length: Math.min(10, board.bans.length + 1) }, (_, i) =>
-          <ChampionInput key={i} value={board.bans[i] ?? ""} onChange={v => setBan(i, v)} champions={champions} testid={`draft-ban-${i}`} />)}
+        {Array.from({ length: Math.min(MAX_BANS, board.bans.length + 1) }, (_, i) =>
+          <ChampionInput key={i} value={board.bans[i] ?? ""} onChange={v => setBan(i, v)} champions={champions} taken={takenChampions(board, board.bans[i])} testid={`draft-ban-${i}`} />)}
       </Panel>
     </div>
 
@@ -136,22 +129,19 @@ function DraftPlanner({ dataset }: { dataset: Row }) {
   </div>;
 }
 
-function ChampionInput({ value, onChange, champions, testid }: { value: string; onChange(v: string): void; champions: string[]; testid: string }) {
+function ChampionInput({ value, onChange, champions, taken, testid }: { value: string; onChange(v: string): void; champions: string[]; taken: Set<string>; testid: string }) {
   const [text, setText] = useState(value ? champLabel(value) : "");
   useEffect(() => { setText(value ? champLabel(value) : ""); }, [value]);
   const commit = (input: string) => {
     const t = input.trim().toLowerCase();
     if (!t) { onChange(""); return; }
-    const match = champions.find(c => c.toLowerCase() === t || champLabel(c).toLowerCase() === t);
+    const match = champions.find(c => !taken.has(c) && (c.toLowerCase() === t || champLabel(c).toLowerCase() === t));
     if (match) onChange(match); else setText(value ? champLabel(value) : "");
   };
   return <input className="draft-input" list="draft-champions" value={text} placeholder="Champion" data-testid={testid}
-    onChange={e => { setText(e.target.value); if (champions.includes(e.target.value)) onChange(e.target.value); }}
+    onChange={e => { setText(e.target.value); if (champions.includes(e.target.value) && !taken.has(e.target.value)) onChange(e.target.value); }}
     onBlur={e => commit(e.target.value)} onKeyDown={e => { if (e.key === "Enter") commit((e.target as HTMLInputElement).value); }} />;
 }
-
-/** Smallest per-role game count for a suggestion: the engine's rate rule, never below 30 games. */
-export function draftMinimum(total: number, rate: number) { return Math.max(30, rolePickMinimum(total, rate)); }
 
 const signed = (v: number) => (v > 0 ? "+" : "") + v.toFixed(1);
 const signClass = (v: number) => v > 0.5 ? "ok-text" : v < -0.5 ? "miss-text" : "";
