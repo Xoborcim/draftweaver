@@ -15,7 +15,8 @@
 ## Storage and retention
 
 * Backups go to `/srv/riftlab/backups`, on a different disk or dataset than `pgdata`. An optional second copy goes to another homelab machine or NAS (rsync over the tailnet).
-* Retention (configurable): 14 daily, 8 weekly, 6 monthly; pre-migration dumps kept 90 days.
+* Retention (configurable): 14 daily, 8 weekly, 6 monthly. Pre-migration and milestone points are **protected**
+  (`backup create --protect REASON`): never pruned until an operator explicitly unprotects them (`09-m2-operations.md`).
 * Every dump has a manifest: tool version, schema revision, row counts per table, raw-response count and hash list digest, start and end time, file SHA-256. Optional encryption with `age` to a key held off the server.
 
 ## Verification (automatic, after every dump)

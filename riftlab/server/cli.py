@@ -58,7 +58,14 @@ def main(argv=None):
     bk_create = bk_commands.add_parser("create")
     bk_create.add_argument("--no-restore-check", action="store_true")
     bk_create.add_argument("--no-prune", action="store_true")
+    bk_create.add_argument("--protect", metavar="REASON", help="Keep this point out of retention (pre-migration, milestone)")
     bk_commands.add_parser("list")
+    bk_protect = bk_commands.add_parser("protect", help="Exclude a verified recovery point from retention")
+    bk_protect.add_argument("name")
+    bk_protect.add_argument("--reason", required=True)
+    bk_unprotect = bk_commands.add_parser("unprotect", help="Return a protected point to ordinary retention")
+    bk_unprotect.add_argument("name")
+    bk_unprotect.add_argument("--confirm", required=True, help="The recovery point's exact name")
     bk_commands.add_parser("verify").add_argument("name")
     bk_restore = bk_commands.add_parser("restore", help="Decrypt and restore into a NEW database (never the live one)")
     bk_restore.add_argument("name")
@@ -286,20 +293,33 @@ def main(argv=None):
                     return 78
                 manifest = backups.create(config.database_url, config.backup_dir, config.environment,
                                           config.backup_public_key, workdir=config.work_dir,
-                                          restore_check=not args.no_restore_check)
+                                          restore_check=not args.no_restore_check, protect=args.protect)
                 pruned = None if args.no_prune else backups.prune(config.backup_dir, config.environment)
                 print(json.dumps({"recovery_point": manifest["name"], "restore_check": manifest.get("restore_check"),
-                                  "pruned": pruned}, default=str))
+                                  "protected": args.protect is not None, "pruned": pruned}, default=str))
                 return 0
             if args.backup_command == "list":
                 print(json.dumps([{"name": point["path"].name, "complete": point["complete"],
-                                   "time": point["time"].isoformat()}
+                                   "time": point["time"].isoformat(), "protected": point["protected"],
+                                   "protection": backups.protection(point["path"])}
                                   for point in backups.recovery_points(config.backup_dir, config.environment)]))
                 return 0
             if args.backup_command == "prune":
                 print(json.dumps(backups.prune(config.backup_dir, config.environment)))
                 return 0
             path = config.backup_dir / Path(args.name).name
+            if args.backup_command in ("protect", "unprotect"):
+                if not path.is_dir():
+                    print(json.dumps({"error": f"no recovery point named {path.name}"}))
+                    return 2
+                try:
+                    result = (backups.protect(path, args.reason) if args.backup_command == "protect"
+                              else backups.unprotect(path, args.confirm))
+                except backups.BackupError as error:
+                    print(json.dumps({"error": str(error)}))
+                    return 2
+                print(json.dumps(result))
+                return 0
             if args.backup_command == "verify":
                 result = backups.verify(path)
                 print(json.dumps({"ok": result["ok"], "problems": result["problems"]}))

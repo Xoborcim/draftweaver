@@ -188,6 +188,29 @@ per month for 6 months. The newest complete point is always kept, so age alone n
 points are never deleted by retention; `.partial-` directories are removed only after 24 hours. If the newest complete
 point fails verification, nothing is deleted.
 
+### Protected recovery points (added in 0.8.0)
+
+Pre-migration and milestone checkpoints must outlive ordinary retention (in M3 a same-day `backup create` pruned
+the pre-migration point). A point carrying a `PROTECTED` marker (JSON: reason, time) is never deleted by `prune` and
+takes no daily, weekly or monthly slot: ordinary points are retained as if it did not exist. `prune` re-checks the
+marker immediately before each deletion and lists protected points in its output.
+
+```sh
+riftlab-server backup create --protect "pre-migration s0003 to s0004"   # protected from the moment it completes
+riftlab-server backup protect <name> --reason "milestone v0.8.0-m4"     # an existing, verified point
+riftlab-server backup list                                              # shows "protected" and the reason
+riftlab-server backup unprotect <name> --confirm <name>                 # exact name required
+```
+
+* The reason is required (3–120 characters, plain text). Protecting an already protected point keeps the first reason.
+* Only complete points that pass `verify` can be protected. The marker is not part of `SHA256SUMS`, so protecting or
+  unprotecting never changes what `verify` checks.
+* **Removing protection** deletes nothing; the point follows ordinary retention from the next `prune` (which runs after
+  the next successful `backup create`). Unprotect a pre-migration point only after the upgrade it guards was accepted
+  and a newer protected point exists. Deleting a protected point otherwise needs a deliberate manual `rm` by the operator.
+* Protection lives only in the local CLI; there is no API or worker job for it. Protected points still use backup
+  storage: review `backup list` when disk usage grows.
+
 ### Two different checks
 
 * `riftlab-server backup verify <name>` — **ciphertext integrity only**: `COMPLETE` present, checksums match, both

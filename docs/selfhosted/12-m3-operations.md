@@ -141,10 +141,11 @@ Prerequisites:
 Procedure:
 1. **Back up and verify before migrating:**
    ```
-   docker compose … exec -T worker riftlab-server backup create
+   docker compose … exec -T worker riftlab-server backup create --protect "pre-migration s0002 to s0003"
    docker compose … exec -T worker riftlab-server backup verify <recovery point>
    ```
-   Record the recovery point name and its manifest counts. Do not continue unless `ok` is `true`.
+   Record the recovery point name and its manifest counts. Do not continue unless `ok` is `true`. (`--protect` exists
+   from 0.8.0; with 0.6.0/0.7.0 code, protect the point after upgrading: `backup protect <name> --reason …`.)
 2. Check `sha256sum -c` against the package checksum, then extract the package into a **new** directory
    (`staging-0.7.0.dev1`). Copy `staging-secrets/`, `staging.ids.env`, `staging-config/` and `staging-imports/`
    from the current directory, keeping their modes and owners (`cp -a`).

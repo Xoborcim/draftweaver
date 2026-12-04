@@ -23,6 +23,9 @@ What this module guarantees and what it does not:
 * **Retention (14 daily, 8 weekly, 6 monthly)** runs only after a new recovery point completed and verified, only
   considers complete recovery points, always keeps the newest verified point and never deletes the last remaining
   points because of age alone.
+* **Protected recovery points** (pre-migration and milestone checkpoints) carry a ``PROTECTED`` marker. Retention
+  never deletes them and they do not occupy daily, weekly or monthly slots. Protection is removed only explicitly
+  (``backup unprotect NAME --confirm NAME``); the point then follows ordinary retention from the next prune.
 * **Ciphertext verification vs restoration.** ``verify`` (no private key needed) checks ``COMPLETE``, every checksum
   and the OpenPGP structure and recipient. It proves the files are intact and were encrypted to the expected key; it
   does **not** prove they decrypt or restore. Only ``restore`` with the off-server private key proves that, into a new
@@ -61,6 +64,8 @@ COUNTED_IF_PRESENT = ("auth_users", "auth_groups", "auth_memberships", "auth_inv
                       "group_league_accounts", "league_account_links")
 RETENTION = {"daily": 14, "weekly": 8, "monthly": 6}
 NAME = re.compile(r"^(?P<env>[a-z0-9-]+)-(?P<stamp>\d{8}T\d{6}Z)$")
+PROTECTED = "PROTECTED"
+REASON = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:/()+-]{2,119}$")
 SAFE_CONFIG = re.compile(r"^RIFTLAB_(?!.*(?:PASSWORD|SECRET|KEY|TOKEN|PEPPER))[A-Z0-9_]+$")
 
 
@@ -210,9 +215,11 @@ def _encryption_key_ids(path):
 
 # ----------------------------------------------------------------------------------------------- create
 def create(database_url, root: Path, env: str, public_key: Path, *, workdir: Path | None = None, now=None,
-           restore_check=True, config=None):
+           restore_check=True, config=None, protect: str | None = None):
     """Create one encrypted recovery point. Returns the manifest. Raises ``BackupError`` and leaves no recovery point
     (only a ``.partial-`` directory, never a ``COMPLETE`` marker) if any step fails."""
+    if protect is not None:
+        _check_reason(protect)
     if not re.fullmatch(r"[a-z0-9-]+", env):
         raise BackupError("Environment names use lowercase letters, digits and hyphens.")
     now = now or datetime.now(timezone.utc)
@@ -269,6 +276,8 @@ def create(database_url, root: Path, env: str, public_key: Path, *, workdir: Pat
         (partial / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
         files = ("db.dump.gpg", "config.json.gpg", "manifest.json")
         (partial / "SHA256SUMS").write_bytes("".join(f"{sha256_file(partial / f)}  {f}\n" for f in files).encode())
+        if protect is not None:  # before completion, so no prune can ever see this point unprotected
+            _write_protection(partial, protect, now)
         for item in partial.iterdir():
             _fsync(item)
         partial.rename(final)
@@ -452,15 +461,17 @@ def recovery_points(root: Path, env: str):
         match = NAME.match(path.name)
         if match and match["env"] == env and path.is_dir():
             stamp = datetime.strptime(match["stamp"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-            points.append({"path": path, "time": stamp, "complete": (path / "COMPLETE").is_file()})
+            points.append({"path": path, "time": stamp, "complete": (path / "COMPLETE").is_file(),
+                           "protected": (path / PROTECTED).is_file()})
     return sorted(points, key=lambda point: point["time"], reverse=True)
 
 
 def plan_retention(points, retention=RETENTION):
     """Grandfather-father-son selection over complete points: newest per day (14 days with backups), per ISO week (8)
-    and per month (6). The newest complete point is always kept. Returns (keep, delete)."""
-    complete = [point for point in points if point["complete"]]
-    keep = set()
+    and per month (6). The newest complete point is always kept. Protected points are always kept and are left out of
+    the selection, so they never take a slot from an ordinary point. Returns (keep, delete)."""
+    keep = {point["path"] for point in points if point["complete"] and point.get("protected")}
+    complete = [point for point in points if point["complete"] and not point.get("protected")]
     if complete:
         keep.add(complete[0]["path"])
     for bucket, count in retention.items():
@@ -487,12 +498,70 @@ def prune(root: Path, env: str, *, retention=RETENTION, stale_partial=timedelta(
         return {"pruned": [], "kept": [str(point["path"].name) for point in points],
                 "skipped": "no verified recovery point; nothing is deleted"}
     keep, delete = plan_retention(points, retention)
+    deleted = []
     for path in delete:
+        if (path / PROTECTED).exists():  # protected since the listing: never delete
+            keep.append(path)
+            continue
         shutil.rmtree(path)
+        deleted.append(path)
     removed_partials = []
     for path in Path(root).glob(f".partial-{env}-*"):
         if now - datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc) > stale_partial:
             shutil.rmtree(path, ignore_errors=True)
             removed_partials.append(path.name)
-    return {"pruned": [path.name for path in delete], "kept": [path.name for path in keep],
+    return {"pruned": [path.name for path in deleted], "kept": [path.name for path in sorted(keep)],
+            "protected": [point["path"].name for point in points if point["complete"] and point.get("protected")],
             "removed_partials": removed_partials}
+
+
+# ----------------------------------------------------------------------------------------------- protection
+def _check_reason(reason):
+    if not isinstance(reason, str) or not REASON.match(reason):
+        raise BackupError("A protection reason is required: 3-120 characters (letters, digits, space . _ : / ( ) + -),"
+                          " for example 'pre-migration s0003 to s0004'.")
+
+
+def _write_protection(directory: Path, reason, now=None):
+    now = now or datetime.now(timezone.utc)
+    temporary = directory / (PROTECTED + ".tmp")
+    temporary.write_text(json.dumps({"reason": reason, "protected_at": now.isoformat()}, indent=2))
+    _fsync(temporary)
+    temporary.replace(directory / PROTECTED)
+
+
+def protection(path: Path):
+    marker = Path(path) / PROTECTED
+    if not marker.is_file():
+        return None
+    try:
+        return json.loads(marker.read_text())
+    except ValueError:
+        return {"reason": "unreadable marker (still protected)"}
+
+
+def protect(path: Path, reason):
+    """Mark a complete, verified recovery point as protected from retention. Idempotent; the first reason is kept."""
+    _check_reason(reason)
+    path = Path(path)
+    result = verify(path)
+    if not result["ok"]:
+        raise BackupError(f"{path.name} is not a complete, verified recovery point: " + "; ".join(result["problems"]))
+    existing = protection(path)
+    if existing is not None:
+        return {"name": path.name, "protected": True, "already": True, **existing}
+    _write_protection(path, reason)
+    return {"name": path.name, "protected": True, "already": False, **protection(path)}
+
+
+def unprotect(path: Path, confirm):
+    """Remove protection. Requires the point's exact name as confirmation; deletes nothing itself."""
+    path = Path(path)
+    if confirm != path.name:
+        raise BackupError(f"Refused: pass --confirm {path.name} to remove protection from this recovery point.")
+    previous = protection(path)
+    if previous is None:
+        return {"name": path.name, "protected": False, "was_protected": False}
+    (path / PROTECTED).unlink()
+    return {"name": path.name, "protected": False, "was_protected": True, "previous": previous,
+            "note": "now subject to ordinary retention at the next prune"}
