@@ -9,6 +9,7 @@ import { DeathMap } from "../map";
 import { Link, routes, useCrumbs, useRouter } from "../router";
 import { MatchRow } from "./matches";
 import { chooseExport } from "./labs";
+import { InsightsPanel } from "../insights";
 
 /* --------------------------------------------------------------------------------------------- overview */
 
@@ -47,6 +48,7 @@ export function OverviewPage({ filters }: { filters: GlobalFilters }) {
             { key: "e", label: "Deathless 10m", render: (r: Row) => <Sample value={r.deathless_10} percent digits={0} /> }]} />
         </Panel>
       </div><div className="col side">
+        <InsightsPanel compact />
         <Panel title="Top champions" actions={<Link to="/champions">All →</Link>}>
           <div className="champ-list">{a.champions.slice(0, 6).map((c: Row) => <Link key={c.champion + c.role + c.queue} to={routes.champion(c.champion, "?role=" + c.role)} className="champ-row">
             <ChampIcon name={c.champion} size={30} link={false} /><span><b>{champLabel(c.champion)}</b><small><RoleIcon role={c.role} size={11} /> {queueName(c.queue, true)}</small></span>
@@ -129,6 +131,7 @@ export function TrainingPage() {
     return <div className="page">
       <div className="toolbar"><Segmented label="Role" value={role} onChange={setRole} options={Object.keys(ROLES).map(k => [k, ROLES[k]]) as any} /></div>
       <div className="grid-main"><div className="col">
+        <InsightsPanel role={role} training={d} onSaved={data.refresh} />
         <Panel title={block ? block.name : "Training block"} info="Evaluation is provisional until the block is complete and a goal has at least three observations."
           actions={block && <Link to={routes.matches({ block_id: block.id })}>Block matches →</Link>}>
           {block ? <><div className="block-progress"><div className="progress"><i style={{ width: Math.min(100, (block.progress?.completed_games ?? 0) / block.target_games * 100) + "%" }} /></div>

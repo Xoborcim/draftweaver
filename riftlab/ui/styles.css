@@ -682,3 +682,8 @@ a.member-card:hover, a.member-card:focus-visible { border-color: var(--accent, #
 .role-bars > div { display: flex; gap: 4px; align-items: center; }
 ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .member-hero { margin-bottom: 12px; } .member-hero h1 { display: flex; gap: 8px; align-items: center; margin: 0; }
+
+.insight-list { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 8px; }
+.insight-list li { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.03); }
+.insight-list li.miss { box-shadow: inset 3px 0 0 #ff6b6b; } .insight-list li.ok { box-shadow: inset 3px 0 0 #3fb37f; }
+.insight-list span { color: var(--muted, #8b98a8); }

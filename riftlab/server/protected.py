@@ -385,6 +385,14 @@ class DesktopViews:
         data = profiles.records(summaries, role=checked.get("role"), queue=checked.get("queue"))
         return self.p._envelope(grant, _strip_identifiers(data), params=checked, derived=derived)
 
+    def insights(self, access, group_ref, account_ref, *, role=None, queue=None):
+        from riftlab import insights
+        checked = filters(role=role, queue=queue)
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        data = insights.insights(summaries, role=checked.get("role"), queue=checked.get("queue"))
+        return self.p._envelope(grant, _strip_identifiers(data), params=checked, derived=derived)
+
     def sessions(self, access, group_ref, account_ref, *, ranked=True):
         from riftlab import profiles
         grant, settings = self.p._grant(access, group_ref, account_ref)

@@ -528,6 +528,13 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
             _, rows = owner_summaries(archive)
         return profiles.records(rows, role=role, queue=queue)
 
+    @app.get("/insights")
+    def insights_view(role: str | None = None, queue: int | None = None):
+        from riftlab import insights
+        with read_archive() as archive:
+            _, rows = owner_summaries(archive)
+        return insights.insights(rows, role=role, queue=queue)
+
     @app.get("/sessions")
     def sessions_view(ranked: bool = True):
         with read_archive() as archive:

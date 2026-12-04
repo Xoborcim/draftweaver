@@ -519,6 +519,11 @@ def install(app, config, database, *, auth: AuthService, groups: GroupService, a
         params.pop("champion", None)
         return views.champion(caller, group_id, account_id, champion_name, params)
 
+    @v1.get(base + "/insights")
+    def view_insights(group_id: str, account_id: str, caller: Access = Depends(access),
+                      role: str | None = Query(None, max_length=16), queue: int | None = Query(None)):
+        return views.insights(caller, group_id, account_id, role=role, queue=queue)
+
     @v1.get(base + "/records")
     def view_records(group_id: str, account_id: str, caller: Access = Depends(access),
                      role: str | None = Query(None, max_length=16), queue: int | None = Query(None)):
