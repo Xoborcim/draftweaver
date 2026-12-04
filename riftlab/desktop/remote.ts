@@ -1,4 +1,4 @@
-/** Authenticated client for one RiftLab server origin. Runs only in the Electron main process.
+/** Authenticated client for one Draftweaver server origin. Runs only in the Electron main process.
  *
  * * The access token lives only in this object's memory. The refresh token is handed to ``persist`` (which encrypts
  *   it with Windows DPAPI through Electron safeStorage) and is otherwise only in memory. Passwords and invitation
@@ -105,10 +105,10 @@ export class RemoteClient {
       let parsed: any = undefined;
       try { parsed = text ? JSON.parse(text) : undefined; } catch { parsed = undefined; }
       if (response.status >= 200 && response.status < 300) return parsed;
-      if (response.status >= 300 && response.status < 400) throw new RemoteError("server", "The server answered with a redirect, which RiftLab refuses.");
+      if (response.status >= 300 && response.status < 400) throw new RemoteError("server", "The server answered with a redirect, which Draftweaver refuses.");
       if (parsed === undefined && response.status >= 400) {
         throw new RemoteError(response.status === 404 ? "not_riftlab" : "server", response.status === 404
-          ? "The address answered, but not as a RiftLab server." : "The server answered with an unexpected response.", { status: response.status });
+          ? "The address answered, but not as a Draftweaver server." : "The server answered with an unexpected response.", { status: response.status });
       }
       const retry = Number(response.headers.get("retry-after")) || undefined;
       throw classifyApiError(response.status, parsed, retry);
@@ -118,12 +118,12 @@ export class RemoteClient {
   /** Probe before sign-in: reachability, TLS (by the transport), and API compatibility. */
   async compat() {
     const body = await this.exchange("GET", "/v1/compat", undefined, { timeoutMs: 8000 });
-    if (!body || body.service !== "riftlab") throw new RemoteError("not_riftlab", "The address answered, but not as a RiftLab server.");
+    if (!body || body.service !== "riftlab") throw new RemoteError("not_riftlab", "The address answered, but not as a Draftweaver server.");
     if (body.api !== REQUIRED.api || !(Number(body.revision) >= REQUIRED.revision)) {
       throw new RemoteError("incompatible", `This server offers API ${body.api}.${body.revision}; this desktop needs ${REQUIRED.api}.${REQUIRED.revision} or newer.`);
     }
     if (typeof body.minimum_desktop === "string" && !versionAtLeast(DESKTOP_VERSION, body.minimum_desktop)) {
-      throw new RemoteError("incompatible", `This server needs RiftLab desktop ${body.minimum_desktop} or newer (this is ${DESKTOP_VERSION}).`);
+      throw new RemoteError("incompatible", `This server needs Draftweaver desktop ${body.minimum_desktop} or newer (this is ${DESKTOP_VERSION}).`);
     }
     return { api: body.api as number, revision: body.revision as number };
   }

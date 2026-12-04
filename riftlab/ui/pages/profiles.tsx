@@ -154,7 +154,7 @@ export function PlayerPage({ playerKey }: { playerKey: string }) {
     const favorite = workspace.isFavorite("player", playerKey);
     const [name, tag] = (p.riot_id ?? "Riot ID unavailable#").split("#");
     const track = async () => {
-      if (!confirm(`Track ${p.riot_id}? RiftLab will resolve this Riot ID with your Riot API key. Match collection still needs an explicit sync.`)) return;
+      if (!confirm(`Track ${p.riot_id}? Draftweaver will resolve this Riot ID with your Riot API key. Match collection still needs an explicit sync.`)) return;
       try { await post("/players/" + encodeURIComponent(playerKey) + "/track"); invalidate("/players"); invalidate("/team"); data.refresh(); toast(p.riot_id + " is now a tracked friend."); }
       catch (e) { toast((e as Error).message); }
     };
@@ -206,7 +206,7 @@ export function PlayerPage({ playerKey }: { playerKey: string }) {
         <Panel title="Champions they played"><div className="champ-list">{p.champions.map((c: Row) => <div key={c.champion_name} className="champ-row">
           <ChampIcon id={c.champion_id} name={c.champion_name} size={26} /><ChampName name={c.champion_name} /><small>{c.games} games</small></div>)}</div></Panel>
         <Panel title="Roles"><div className="champ-list">{p.roles.map((r: Row) => <div key={r.role} className="champ-row"><RoleIcon role={r.role} /><small>{r.games} games</small></div>)}</div></Panel>
-        {!p.tracked_member_id && <p className="fine">Only matches already in your archive are shown. RiftLab makes no Riot requests when you open a profile. Use “Track as friend” to collect their own history.</p>}
+        {!p.tracked_member_id && <p className="fine">Only matches already in your archive are shown. Draftweaver makes no Riot requests when you open a profile. Use “Track as friend” to collect their own history.</p>}
       </div></div>
     </div>;
   }}</Async>;

@@ -15,7 +15,7 @@ export const errorOf = (error: any): Diagnosis => ({ kind: error?.kind ?? "error
 const TITLES: Record<string, string> = {
   invalid_credentials: "Sign-in failed", rate_limited: "Too many attempts", invalid_request: "Check the form", conflict: "Already exists",
   forbidden: "No permission", not_found: "Not found", unreachable: "Server unreachable", timeout: "Connection timed out", tls: "Invalid certificate",
-  tailscale_disconnected: "Tailscale disconnected", dns: "Server name not found", incompatible: "Incompatible server", not_riftlab: "Not a RiftLab server",
+  tailscale_disconnected: "Tailscale disconnected", dns: "Server name not found", incompatible: "Incompatible server", not_riftlab: "Not a Draftweaver server",
   https_required: "HTTPS required", invalid_address: "Invalid server address", loopback_opt_in: "Unencrypted loopback is off",
   password_change_required: "Password change required", session_revoked: "Session ended", device_revoked: "Device revoked",
 };
@@ -44,8 +44,8 @@ export function ConnectPage() {
   if (!c) return <Loading label="Reading connection settings…" />;
   return <div className="page connect-page" data-testid="connect-page">
     {c.mode === "unset" && <div className="setup-intro" data-testid="first-launch">
-      <h1>Welcome to RiftLab</h1>
-      <p>Use RiftLab on its own with the match archive on this PC, or connect to your group's RiftLab server to see the
+      <h1>Welcome to Draftweaver</h1>
+      <p>Use Draftweaver on its own with the match archive on this PC, or connect to your group's Draftweaver server to see the
         analytics it keeps for your group. You can switch at any time; private data (notes, bookmarks, training, overlay
         and League client settings) always stays on this PC.</p>
     </div>}
@@ -86,14 +86,14 @@ function ServerPanel({ connection: c }: { connection: Connection }) {
     const outcome = await connectionAction("server", { address, allowLoopbackHttp: loopback });
     setResult(outcome); setConfirm(false);
   });
-  return <Panel title="Server" info="The address your group administrator gave you. RiftLab never installs or configures Tailscale.">
+  return <Panel title="Server" info="The address your group administrator gave you. Draftweaver never installs or configures Tailscale.">
     <form className="stack" onSubmit={e => { e.preventDefault(); changing && !confirm ? setConfirm(true) : save(); }}>
       <label className="field block"><span>Server address</span>
         <input data-testid="server-address" value={address} onChange={e => { setAddress(e.target.value); setResult(null); }}
-          placeholder="https://riftlab.your-tailnet.ts.net" spellCheck={false} autoComplete="off" /></label>
+          placeholder="https://draftweaver.your-tailnet.ts.net" spellCheck={false} autoComplete="off" /></label>
       <label className="check"><input type="checkbox" data-testid="allow-loopback" checked={loopback} onChange={e => setLoopback(e.target.checked)} />
         Allow unencrypted HTTP to this PC only (127.0.0.1 — SSH tunnel or local development)</label>
-      <p className="fine">Remote servers must use HTTPS with a valid certificate. RiftLab never turns certificate checks off.</p>
+      <p className="fine">Remote servers must use HTTPS with a valid certificate. Draftweaver never turns certificate checks off.</p>
       <div className="row-actions">
         <button type="button" className="ghost" disabled={busy || !address.trim()} onClick={test} data-testid="test-server">Test connection</button>
         <button type="submit" disabled={busy || !address.trim()} data-testid="save-server">{c.server ? (changing ? "Change server" : "Save and reconnect") : "Save and continue"}</button>
@@ -105,7 +105,7 @@ function ServerPanel({ connection: c }: { connection: Connection }) {
         <button type="button" className="ghost small" onClick={() => setConfirm(false)}>Cancel</button></div>}
     </form>
     {result?.ok && <div className="test-result ok" data-testid="test-result" data-ok="true">
-      <strong>RiftLab server found</strong> at {result.origin} — API {result.compat?.api}.{result.compat?.revision}, answered in {result.ms} ms.
+      <strong>Draftweaver server found</strong> at {result.origin} — API {result.compat?.api}.{result.compat?.revision}, answered in {result.ms} ms.
       {result.insecure && <span className="badge gold">Unencrypted loopback</span>}{result.tailnet && <span className="badge soft">Tailscale address</span>}</div>}
     {result && !result.ok && <Diagnostic diagnosis={result.diagnosis} testid="test-result" />}
     <Diagnostic diagnosis={error} />
@@ -205,7 +205,7 @@ export function RemoteBlock<T>({ state, children, label }: { state: { data?: T; 
 
 function NotConnected({ what }: { what: string }) {
   return <div className="page"><Empty title={`${what} needs a server connection`}>
-    These settings live on your group's RiftLab server. Local preferences are under Settings.
+    These settings live on your group's Draftweaver server. Local preferences are under Settings.
     <br /><a href="#/connect">Set up or sign in to a server</a></Empty></div>;
 }
 
@@ -236,9 +236,9 @@ export function AccountPage() {
 function IdentityPanel({ connection: c, local }: { connection: Connection; local?: Row }) {
   const live = useData<Row>("/live/state");
   const player = live.data?.session?.player ?? live.data?.session?.riot_id ?? null;
-  return <Panel title="Who is who" info="RiftLab keeps these identities separate. Switching the viewed account never changes which League client the overlay and live collection use.">
+  return <Panel title="Who is who" info="Draftweaver keeps these identities separate. Switching the viewed account never changes which League client the overlay and live collection use.">
     <dl className="facts" data-testid="identities">
-      <dt>RiftLab user</dt><dd data-testid="identity-user">{c.user ? `${c.user.display_name} (@${c.user.username})` : "Not signed in (standalone)"}</dd>
+      <dt>Draftweaver user</dt><dd data-testid="identity-user">{c.user ? `${c.user.display_name} (@${c.user.username})` : "Not signed in (standalone)"}</dd>
       <dt>Viewed analytics account</dt><dd data-testid="identity-viewed">{c.mode === "connected" ? c.selection?.riotId ?? "None selected" : local?.riot_id ?? "Local archive account"}
         <span className="badge soft">{c.mode === "connected" ? "server data" : "local archive"}</span></dd>
       <dt>Your claimed accounts</dt><dd>{c.claims.length ? c.claims.map(cl => <span key={cl.id} className="tag" title={ownership(cl.status, cl.status === "verified" ? "admin_approved" : null)}>

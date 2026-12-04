@@ -140,7 +140,7 @@ function PostGamePrefs() {
   const change = (patch: Row) => window.riftlab.postGame(patch).then(setState);
   if (!state) return null;
   const prefs = state.prefs ?? {};
-  return <Panel title="After a game" info="When the League client on this PC reports a finished game for a verified account of yours, RiftLab asks the server to import it. Only the account, start time and duration are sent.">
+  return <Panel title="After a game" info="When the League client on this PC reports a finished game for a verified account of yours, Draftweaver asks the server to import it. Only the account, start time and duration are sent.">
     <label className="check"><input type="checkbox" data-testid="postgame-enabled" checked={!!prefs.enabled} onChange={e => change({ enabled: e.target.checked })} /> Import my games automatically when they end</label>
     <label className="check"><input type="checkbox" data-testid="postgame-notify" disabled={!prefs.enabled} checked={!!prefs.notify} onChange={e => change({ notify: e.target.checked })} /> Notify me when the review is ready</label>
     <label className="check"><input type="checkbox" data-testid="postgame-autoopen" disabled={!prefs.enabled} checked={!!prefs.autoOpen} onChange={e => change({ autoOpen: e.target.checked })} /> Open the review automatically</label>

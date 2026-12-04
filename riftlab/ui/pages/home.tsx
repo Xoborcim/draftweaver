@@ -26,7 +26,7 @@ export function OverviewPage({ filters }: { filters: GlobalFilters }) {
   return <div className="page overview">
     <header className="home-hero">
       <ProfileIcon id={latest?.profile_icon} version={latest?.game_version} size={56} />
-      <div><h1>{settings.data?.riot_id ?? "RiftLab"}</h1><p>{(settings.data?.roles ?? []).join(" · ")} · focus {(settings.data?.champions ?? []).map(champLabel).join(", ")}</p></div>
+      <div><h1>{settings.data?.riot_id ?? "Draftweaver"}</h1><p>{(settings.data?.roles ?? []).join(" · ")} · focus {(settings.data?.champions ?? []).map(champLabel).join(", ")}</p></div>
       <div className="home-form"><span>Recent ranked form</span>{sessions.data ? <Form games={sessions.data.form} onOpen={id => go(routes.match(id))} /> : <small>Loading…</small>}</div>
     </header>
     <Async state={analytics} label="Reading archived matches…">{a => !a.summary.games ? <Empty title="No eligible matches match the global filters" /> : <>
@@ -217,7 +217,7 @@ export function SyncPage({ sync }: { sync: Row | undefined }) {
       <div className="row-actions"><label className="check"><input type="checkbox" checked={anonymize} onChange={e => setAnonymize(e.target.checked)} /> Anonymize</label>
         <button className="ghost" onClick={() => chooseExport("/exports", { timeline_csv: true, anonymize }, toast)}>Export archive statistics</button></div></>}</Async></Panel>
   </div><div className="col side">
-    <Panel title="Derived summary cache" info="Per-match summaries live in a separate cache file in RiftLab's local data folder and rebuild automatically when stored resources change.">
+    <Panel title="Match summaries" info="Draftweaver keeps a summary of each stored match in its local data folder and rebuilds it automatically when match data changes.">
       <Async state={derived}>{d => <p>{d.building ? `Building… ${d.pending} pending` : `Up to date · ${d.built} built this session`}{d.updated_at ? " · " + ago(d.updated_at * 1000) : ""}</p>}</Async>
       <button className="ghost" onClick={derived.refresh}>Check again</button></Panel>
   </div></div></div>;
@@ -234,7 +234,7 @@ export function SettingsPage() {
   const density = workspace.preferences.density ?? "comfortable";
   return <div className="page"><div className="grid2">
     <Panel title="Archive"><p className="path">{data.data?.database ?? "Locating archive…"}</p>
-      <button onClick={() => window.riftlab.selectArchive().catch(e => toast(e.message))}>Open another SQLite archive</button></Panel>
+      <button onClick={() => window.riftlab.selectArchive().catch(e => toast(e.message))}>Open another match archive</button></Panel>
     <Panel title="Account"><p>{data.data?.riot_id ?? "Unavailable"} · {(data.data?.roles ?? []).join(" / ")}</p><p className="fine">Champion focus {(data.data?.champions ?? []).join(", ")}</p></Panel>
     <Panel title="Riot API key"><p className="fine">Windows Credential Manager stores the key. Only the Python collection process reads it; the interface and the Data Dragon asset service never see it.</p>
       <button onClick={() => window.riftlab.credential().then(saved => toast(saved ? "Key saved." : "No key change.")).catch(e => toast(e.message))}>Set or replace Riot key</button></Panel>

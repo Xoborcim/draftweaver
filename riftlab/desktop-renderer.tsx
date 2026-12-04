@@ -75,13 +75,13 @@ function Sidebar({ collapsed, toggle, settings }: { collapsed: boolean; toggle()
     || (to === "/champions" && location.path.startsWith("/champion/")) || (to === "/players" && location.path.startsWith("/player/"));
   return <aside className={cls("sidebar", collapsed && "collapsed")}>
     <div className="brand"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2l9 5v10l-9 5-9-5V7z" fill="none" stroke="currentColor" strokeWidth="1.8" /><path d="M12 7l4.5 2.5v5L12 17l-4.5-2.5v-5z" fill="currentColor" opacity=".55" /></svg>
-      {!collapsed && <span>RiftLab</span>}<button className="collapse" onClick={toggle} title={(collapsed ? "Expand" : "Collapse") + " sidebar (Ctrl+B)"} aria-label="Toggle sidebar">{collapsed ? "»" : "«"}</button></div>
+      {!collapsed && <span>Draftweaver</span>}<button className="collapse" onClick={toggle} title={(collapsed ? "Expand" : "Collapse") + " sidebar (Ctrl+B)"} aria-label="Toggle sidebar">{collapsed ? "»" : "«"}</button></div>
     <nav>{NAV.map((group, index) => <div key={index} className="nav-group">{group.section && !collapsed && <span className="nav-section">{group.section}</span>}
       {group.items.filter(([, , to]) => visible(to)).map(([icon, label, to]) => <Link key={to} to={to} className={cls("nav-item", active(to) && "active")} title={collapsed ? label : undefined}>
         <Icon name={icon} /><span>{label}</span></Link>)}</div>)}</nav>
     {isConnected && connection ? <ContextSelectors connection={connection} collapsed={collapsed} /> :
     <div className="account" title={settings?.database}><div className="avatar">{settings?.riot_id?.slice(0, 2) ?? "RL"}</div>
-      {!collapsed && <div><strong>{settings?.riot_id ?? "RiftLab"}</strong><small>{settings?.found ? "Local archive connected" : "Archive unavailable"}</small></div>}</div>}
+      {!collapsed && <div><strong>{settings?.riot_id ?? "Draftweaver"}</strong><small>{settings?.found ? "Local archive connected" : "Archive unavailable"}</small></div>}</div>}
   </aside>;
 }
 
@@ -224,7 +224,7 @@ function Shell() {
           <button className="ghost icon" disabled={!canForward} onClick={forward} title="Forward (Alt+→)" aria-label="Forward">›</button></div>
         <nav className="crumbs" aria-label="Breadcrumb">{crumbs.length ? crumbs.map((crumb, i) => <React.Fragment key={i}>{i > 0 && <span className="sep">/</span>}
           {crumb.to && i < crumbs.length - 1 ? <Link to={crumb.to}>{crumb.label}</Link> : <span className="current">{crumb.label}</span>}</React.Fragment>)
-          : <span className="current">{section?.[1] ?? "RiftLab"}</span>}</nav>
+          : <span className="current">{section?.[1] ?? "Draftweaver"}</span>}</nav>
         <button className="search-trigger" onClick={() => setPalette(true)}><svg viewBox="0 0 20 20" width="15" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M13 13l4 4" stroke="currentColor" strokeWidth="1.6" /></svg>
           Search<kbd>Ctrl K</kbd></button>
         <ConnectionBadge connection={connection} />

@@ -20,8 +20,8 @@ const REASON_TEXT: Row = {
   identity_mismatch: "The local player was not your configured account, so nothing was recorded.",
   unsupported_mode: "This game mode is not supported.", spectator_or_loading: "Spectator mode or loading screen.",
   practice_tool: "Practice Tool session — there is no official match to reconcile.", remake: "Remake — milestones are void.",
-  connection_lost: "The game stopped responding before its end was observed.", app_restart: "RiftLab restarted during the game.",
-  official_match_not_yet_available: "Riot has not published the match yet. RiftLab retries automatically.",
+  connection_lost: "The game stopped responding before its end was observed.", app_restart: "Draftweaver restarted during the game.",
+  official_match_not_yet_available: "Riot has not published the match yet. Draftweaver retries automatically.",
   credentials_expired: "The Riot API key expired. Collection still works; replace the key to fetch the official match.",
   no_api_key: "No Riot API key is saved. Live data is kept; add a key to reconcile.", offline: "Offline — will retry.",
   ambiguous_match: "More than one archived match fits. Not linked to avoid a wrong association.",
@@ -83,7 +83,7 @@ function LiveStatus() {
           <Stat label="CS/min" value={num(session.cs_per_min, 2)} /><Stat label="K/D/A" value={`${session.kills ?? "—"}/${session.deaths ?? "—"}/${session.assists ?? "—"}`} /></div>
         <ul className="goal-list">{session.milestones.map((m: Row) => <li key={m.key} className={m.state === "achieved" ? "ok" : m.state === "missed" ? "miss" : "na"}>
           <i>{m.state === "achieved" ? "✓" : m.state === "missed" ? "✕" : m.state === "uncertain" ? "?" : "○"}</i><span>{m.label}</span><b>{m.state}</b><small>{m.kind}</small></li>)}</ul>
-      </Panel> : <Panel title="Current game"><Empty title="No game in progress">{settings.collector_enabled ? "RiftLab checks for a game every 5–15 seconds." : "Turn on the collector to record games."}</Empty></Panel>}
+      </Panel> : <Panel title="Current game"><Empty title="No game in progress">{settings.collector_enabled ? "Draftweaver checks for a game every 5–15 seconds." : "Turn on the collector to record games."}</Empty></Panel>}
     </div><div className="col side">
       <Panel title="Feature gates" info="Everything is off by default. Real-time display features stay off until you confirm they suit Riot's policies for your registered product.">
         <Gate name="collector_enabled" label="Live collector" text={s.gates.collector_enabled} value={settings.collector_enabled} onChange={v => save({ collector_enabled: v })} />
@@ -240,7 +240,7 @@ function Policy() {
         <li>The overlay is an independent window; nothing is drawn inside the game process.</li></ul></Panel>
     <Panel title="Your decision before enabling real-time features">
       <p>Riot lists overlays that “provide static data that is available prior to the game” as an approved example, and prohibits products that provide “game-session-specific information that would be previously unknown to the player” or that “dictate player decisions.” Live CS per minute and target comparisons are derived from information already on your screen, but they are not explicitly listed as approved.</p>
-      <ul className="facts"><li>Register RiftLab in the Riot Developer Portal (required for products that serve players) and describe the overlay, then confirm the real-time features are acceptable for your product.</li>
+      <ul className="facts"><li>Register Draftweaver in the Riot Developer Portal (required for products that serve players) and describe the overlay, then confirm the real-time features are acceptable for your product.</li>
         <li>Until then keep <b>post-game-only mode</b> on: games are recorded and every metric and milestone is shown after the game.</li>
         <li>Policies change. Recheck <a href="https://developer.riotgames.com/docs/lol#game-integrity" onClick={e => e.preventDefault()}>developer.riotgames.com/docs/lol#game-integrity</a> before competitive use.</li></ul></Panel>
   </div>;

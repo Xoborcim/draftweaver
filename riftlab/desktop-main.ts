@@ -65,7 +65,7 @@ async function startBackend() {
   session = await new Promise((done, fail) => {
     const reader = createInterface({ input: server.stdout! });
     const timeout = setTimeout(() => { server.kill(); fail(new Error("The local backend timed out.")); }, 15000);
-    server.once("error", () => { clearTimeout(timeout); fail(new Error("Install RiftLab’s Python dependencies.")); });
+    server.once("error", () => { clearTimeout(timeout); fail(new Error("Install Draftweaver’s Python dependencies.")); });
     server.once("exit", () => { clearTimeout(timeout); fail(new Error("The local backend stopped.")); });
     reader.once("line", line => {
       clearTimeout(timeout);
@@ -137,7 +137,7 @@ function setupConnection() {
     fetchFor: () => fetcher,
     local: (method, path, body) => request(method, path, body),
     tailscaleUp: () => tailscaleInterfaceUp(networkInterfaces() as any),
-    device: () => ({ label: ("RiftLab desktop · " + hostname()).slice(0, 48),
+    device: () => ({ label: ("Draftweaver desktop · " + hostname()).slice(0, 48),
       platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux" }),
     localArchive: async () => Boolean((await request("GET", "/settings")).found),
     onChange: state => { if (main && !main.isDestroyed()) main.webContents.send("riftlab:connection", state); },
@@ -297,7 +297,7 @@ ipcMain.handle("riftlab:select-archive", async event => {
     throw new Error("Pause sync before switching archives.");
   }
   const choice = await dialog.showOpenDialog(main!, {
-    title: "Open RiftLab archive", properties: ["openFile"], filters: [{ name: "SQLite archive", extensions: ["sqlite3", "sqlite", "db"] }],
+    title: "Open Draftweaver archive", properties: ["openFile"], filters: [{ name: "SQLite archive", extensions: ["sqlite3", "sqlite", "db"] }],
   });
   if (choice.canceled) return false;
   writeFileSync(preferencePath(), choice.filePaths[0], "utf8");
@@ -326,7 +326,7 @@ function ensureOverlay() {
   if (overlay && !overlay.isDestroyed()) return overlay;
   overlay = new BrowserWindow({
     width: 220, height: 90, transparent: true, frame: false, resizable: false, skipTaskbar: true, focusable: false,
-    alwaysOnTop: true, hasShadow: false, show: false, backgroundColor: "#00000000", title: "RiftLab overlay",
+    alwaysOnTop: true, hasShadow: false, show: false, backgroundColor: "#00000000", title: "Draftweaver overlay",
     webPreferences: { preload: join(__dirname, "overlay-preload.cjs"), contextIsolation: true, sandbox: true,
       nodeIntegration: false, backgroundThrottling: false },
   });
@@ -423,7 +423,7 @@ app.whenReady().then(async () => {
     await startBackend();
     await setupConnection();
     main = new BrowserWindow({
-      width: 1470, height: 960, minWidth: 950, minHeight: 650, backgroundColor: "#0b0f14", title: "RiftLab",
+      width: 1470, height: 960, minWidth: 950, minHeight: 650, backgroundColor: "#0b0f14", title: "Draftweaver",
       autoHideMenuBar: true,
       webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
@@ -441,7 +441,7 @@ app.whenReady().then(async () => {
       app.quit();
     }
   } catch (error) {
-    dialog.showErrorBox("Unable to open RiftLab", error instanceof Error ? error.message : "Could not start RiftLab.");
+    dialog.showErrorBox("Unable to open Draftweaver", error instanceof Error ? error.message : "Could not start Draftweaver.");
     app.quit();
   }
 });

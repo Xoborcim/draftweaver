@@ -32,14 +32,14 @@ export function classifyNetworkError(error: unknown, context: { tailnet: boolean
     return new RemoteError("cancelled", "The request was cancelled.", { netCode: net });
   }
   if (/REDIRECT|redirect/i.test(net + " " + text)) {
-    return new RemoteError("server", "The server answered with a redirect, which RiftLab refuses (tokens are only sent to the configured address).", { netCode: net });
+    return new RemoteError("server", "The server answered with a redirect, which Draftweaver refuses (tokens are only sent to the configured address).", { netCode: net });
   }
   if (/ERR_CERT|CERT_|SSL|ERR_SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_BAD_SSL|ERR_CERTIFICATE/i.test(net + " " + text)) {
     const reason = /DATE|EXPIRED/.test(net) ? "The certificate has expired or is not yet valid."
       : /COMMON_NAME|NAME_INVALID|ALTNAME|HOSTNAME/.test(net) ? "The certificate does not match the server address."
       : /AUTHORITY|SELF_SIGNED|UNABLE_TO_VERIFY|ISSUER/.test(net) ? "The certificate is not issued by a trusted authority."
       : "The certificate could not be verified.";
-    return new RemoteError("tls", reason + " RiftLab never connects without a valid certificate.", { netCode: net });
+    return new RemoteError("tls", reason + " Draftweaver never connects without a valid certificate.", { netCode: net });
   }
   if (/TIMED_OUT|ETIMEDOUT|TimeoutError|timeout/i.test(net + " " + text)) {
     if (context.tailnet && context.tailscaleUp === false) return tailscaleDown(net);
@@ -94,15 +94,15 @@ export function classifyApiError(status: number, body: any, retryAfter?: number)
 
 export const DIAGNOSES: Record<string, Omit<Diagnosis, "kind">> = {
   invalid_address: { title: "Invalid server address", detail: "Check the address your group administrator gave you.", hint: "It looks like https://name.your-tailnet.ts.net" },
-  https_required: { title: "HTTPS required", detail: "RiftLab only connects to remote servers over HTTPS with a valid certificate." },
+  https_required: { title: "HTTPS required", detail: "Draftweaver only connects to remote servers over HTTPS with a valid certificate." },
   loopback_opt_in: { title: "Unencrypted loopback is off", detail: "Plain HTTP is only allowed to this PC, and only after you enable it for development or an SSH tunnel." },
-  tailscale_disconnected: { title: "Tailscale disconnected", detail: "The server uses a Tailscale address. Connect Tailscale on this PC, then reconnect.", hint: "RiftLab does not install or configure Tailscale." },
-  unreachable: { title: "Server unreachable", detail: "The address answered with no RiftLab server, or the server is down.", hint: "Check that the server is running and that this PC can reach it." },
+  tailscale_disconnected: { title: "Tailscale disconnected", detail: "The server uses a Tailscale address. Connect Tailscale on this PC, then reconnect.", hint: "Draftweaver does not install or configure Tailscale." },
+  unreachable: { title: "Server unreachable", detail: "The address answered with no Draftweaver server, or the server is down.", hint: "Check that the server is running and that this PC can reach it." },
   dns: { title: "Server name not found", detail: "The server name could not be resolved.", hint: "Check the address, or your Tailscale MagicDNS connection." },
   timeout: { title: "Connection timed out", detail: "The server did not answer in time." },
-  tls: { title: "Invalid certificate", detail: "The server's certificate could not be verified, so RiftLab did not connect." },
-  incompatible: { title: "Incompatible server", detail: "This server's API version is not supported by this RiftLab desktop." },
-  not_riftlab: { title: "Not a RiftLab server", detail: "The address answered, but not as a RiftLab server." },
+  tls: { title: "Invalid certificate", detail: "The server's certificate could not be verified, so Draftweaver did not connect." },
+  incompatible: { title: "Incompatible server", detail: "This server's API version is not supported by this Draftweaver desktop." },
+  not_riftlab: { title: "Not a Draftweaver server", detail: "The address answered, but not as a Draftweaver server." },
   invalid_credentials: { title: "Sign-in failed", detail: "The user name or password is wrong." },
   signed_out: { title: "Signed out", detail: "Your session is no longer valid. Sign in again." },
   session_expired: { title: "Session expired", detail: "Your session reached its maximum age. Sign in again." },

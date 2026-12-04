@@ -495,7 +495,7 @@ export function Notes({ matchId, notes: initial, end }: { matchId: string; notes
       setBody(""); setTime(""); setEditing(null); setError(""); invalidate("/matches/" + matchId);
     } catch (e) { setError((e as Error).message); }
   };
-  return <Panel title="Replay notes" info="Timestamped notes stay on this computer in the RiftLab workspace database.">
+  return <Panel title="Replay notes" info="Timestamped notes stay on this computer in the Draftweaver workspace database.">
     <div className="note-form"><input value={time} onChange={e => setTime(e.target.value)} placeholder="mm:ss" aria-label="Game time" className="time-input" />
       <textarea value={body} onChange={e => setBody(e.target.value)} placeholder="What to review or remember about this moment" rows={2} />
       <div className="row-actions"><button disabled={!body.trim()} onClick={save}>{editing != null ? "Save changes" : "Add note"}</button>

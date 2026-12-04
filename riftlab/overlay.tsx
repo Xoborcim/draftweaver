@@ -34,7 +34,7 @@ function Overlay() {
   if (!state) return null;
   const layout = state.payload?.overlay?.layout ?? "minimal";
   const session = state.preview ? SIMULATED : state.payload?.session ?? null;
-  if (!session) return <div ref={root}><div className="ov"><span className="ov-note">RiftLab · {state.payload?.reason ?? "Waiting for a game"}</span></div></div>;
+  if (!session) return <div ref={root}><div className="ov"><span className="ov-note">Draftweaver · {state.payload?.reason ?? "Waiting for a game"}</span></div></div>;
   const demoToast = state.preview && layout === "milestones" ? { label: "25 CS by 5:00" } : toast;
   return <div ref={root}><OverlayView session={session} layout={layout} notification={demoToast} preview={state.preview}
     championIcon={session?.champion ? <img src={"rlasset://img/champion/latest/" + encodeURIComponent(session.champion)} width={28} height={28} style={{ borderRadius: 5 }} alt="" /> : null} /></div>;
