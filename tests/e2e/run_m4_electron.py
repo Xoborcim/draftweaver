@@ -460,8 +460,18 @@ def phase_v1(base: Path, server: Server, facts: dict):
               {"do": "click", "name": "community:open", "selector": "[data-testid=member-card]"},
               {"do": "waitFor", "name": "member:scope", "selector": "[data-testid=profile-scope]", "timeout": 20000},
               {"do": "screenshot", "file": "member-opened.png"}]
+    # Draft Buddy: bundled dataset verified and loaded, manual entry, suggestions update, compliance gate shown.
+    steps += [{"do": "route", "path": "/draft", "waitFor": "[data-testid=draft-picks]", "timeout": 60000},
+              {"do": "text", "name": "draft:notice", "selector": "[data-testid=draft-notice]"},
+              {"do": "text", "name": "draft:gate", "selector": "[data-testid=draft-live-gate]"},
+              {"do": "fill", "name": "draft:enemy-mid", "selector": "[data-testid=draft-red-MIDDLE]", "value": "Ahri"},
+              {"do": "fill", "name": "draft:ban", "selector": "[data-testid=draft-ban-0]", "value": "Yasuo"},
+              {"do": "wait", "ms": 1500},
+              {"do": "dom", "name": "draft:picks", "code": "[...document.querySelectorAll('[data-testid=draft-picks] tbody tr')].map(r => r.innerText.split('\t')[0].trim()).slice(0, 12)"},
+              {"do": "dom", "name": "draft:bans", "code": "[...document.querySelectorAll('[data-testid=draft-bans-suggested] li')].map(l => l.innerText)"},
+              {"do": "screenshot", "file": "draft-planned.png", "settle": 400}]
     report = electron(out, steps, userdata, facts)
-    report["secrets"] = scan_secrets(out, facts)
+    report["secrets"] = scan_secrets(userdata, facts)  # the app's data; out/ holds the harness plan (synthetic password)
     return report
 
 

@@ -14,6 +14,7 @@ import { pinVerdict } from "./desktop/pin";
 import { runConnectedE2E } from "./desktop/e2e";
 import { dataRequestAllowed, remoteAllowed } from "./desktop/allowlist";
 import { cleanPrefs, PostGameEvent, PostGamePrefs, PostGameWatcher } from "./desktop/postgame";
+import { DraftDataset, loadDraftDataset } from "./desktop/draft";
 
 const project = process.env.RIFTLAB_PROJECT || resolve(__dirname, "..", "..");
 const python = join(project, ".venv", "Scripts", "python.exe");
@@ -89,8 +90,7 @@ function trusted(event: Electron.IpcMainInvokeEvent) {
 
 async function request(method: string, path: string, data?: unknown) {
   if (!session) throw new Error("The local backend is unavailable.");
-  if (!["GET", "POST"].includes(method) || typeof path !== "string" || path.includes("\\") || path.includes("..")
-      || !/^\/(?:health|settings|coverage|analytics|history|duo|team|sync|training|exports|matches|champions|players|search|activity|records|sessions|workspace|assets|derived|live)(?:[/?].*)?$/.test(path)) {
+  if (!dataRequestAllowed(method, path)) {  // one allowlist for the renderer bridge and this backend call
     throw new Error("Invalid local request.");
   }
   const response = await fetch("http://127.0.0.1:" + session.port + path, {
@@ -161,6 +161,14 @@ ipcMain.handle("riftlab:request", async (event, method, path, body) => {
     const result = connection ? await connection.data(method, path, body) : { data: await request(method, path, body), source: "local" };
     return { ok: true, ...result };
   } catch (error) { return failure(error); }
+});
+
+// Draft Buddy: the bundled, integrity-checked dataset (read once, kept in memory; no network, no game client).
+let draftDataset: DraftDataset | undefined;
+ipcMain.handle("riftlab:draft-dataset", event => {
+  trusted(event);
+  if (!draftDataset?.ok) draftDataset = loadDraftDataset(join(__dirname, "draft-data.json.gz"));
+  return draftDataset;
 });
 
 ipcMain.handle("riftlab:remote", async (event, method, path, body) => {

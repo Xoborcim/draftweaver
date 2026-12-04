@@ -11,6 +11,7 @@ type Bridge = {
   selectArchive(): Promise<boolean>; credential(): Promise<boolean>; exportDirectory(): Promise<string | null>;
   overlayPreview(on: boolean): Promise<boolean>; displays(): Promise<Record<string, any>[]>; overlayStatus(): Promise<Record<string, any>>;
   postGame(change?: Record<string, any>): Promise<Record<string, any>>;
+  draftDataset(): Promise<{ ok: true; json: string; sha256: string } | { ok: false; error: string }>;
   onPostGame(listener: (event: Record<string, any>) => void): () => void;
   onNavigate(listener: (path: string) => void): () => void;
 };

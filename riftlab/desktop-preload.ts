@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld("riftlab", {
   displays: () => ipcRenderer.invoke("riftlab:displays"),
   overlayStatus: () => ipcRenderer.invoke("riftlab:overlay-status"),
   postGame: (change?: Record<string, unknown>) => ipcRenderer.invoke("riftlab:post-game", change),
+  draftDataset: () => ipcRenderer.invoke("riftlab:draft-dataset"),
   onPostGame: (listener: (event: unknown) => void) => {
     const handler = (_event: unknown, value: unknown) => listener(value);
     ipcRenderer.on("riftlab:post-game", handler);

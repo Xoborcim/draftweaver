@@ -11,6 +11,7 @@ async function compile() {
     copyFile("desktop-index.html", "dist/index.html"),
     copyFile("overlay-index.html", "dist/overlay.html"),
     copyFile("summoners-rift-minimap.png", "dist/summoners-rift-minimap.png"),
+    copyFile("draft/data.json.gz", "dist/draft-data.json.gz"),
   ]);
 }
 
