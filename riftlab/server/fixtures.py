@@ -24,8 +24,12 @@ START_MS = 1_790_000_000_000
 ROLES = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
 # Recurring synthetic friends (``social=True``): fabricated PUUIDs and Riot IDs, never real players.
 FRIENDS = tuple((f"Synthetic Friend{index}", ("F" + str(index)) * 39) for index in range(1, 7))
-CHAMPIONS = ("Jhin", "Ashe", "Lulu", "Ahri", "Garen", "Leona", "Vi", "Caitlyn", "Orianna", "Darius", "Nami", "Kaisa",
-             "LeeSin", "Thresh", "Ezreal", "Sylas", "Sett", "Lux", "Graves", "Morgana")
+# Riot's real champion IDs: the client resolves portraits and splash art by ``championId`` (the champion identity), so a
+# made-up ID shows another champion's art next to this name.
+CHAMPION_IDS = {"Jhin": 202, "Ashe": 22, "Lulu": 117, "Ahri": 103, "Garen": 86, "Leona": 89, "Vi": 254, "Caitlyn": 51,
+                "Orianna": 61, "Darius": 122, "Nami": 267, "Kaisa": 145, "LeeSin": 64, "Thresh": 412, "Ezreal": 81,
+                "Sylas": 517, "Sett": 875, "Lux": 99, "Graves": 104, "Morgana": 25}
+CHAMPIONS = tuple(CHAMPION_IDS)
 
 
 def settings_for(path: Path):
@@ -48,7 +52,7 @@ def _detail(match_id, number, rng, owner_role, queue, social=False):
         won = owner_won if team == 100 else not owner_won
         players.append({
             "participantId": index + 1, "puuid": puuid, "teamId": team, "teamPosition": role, "individualPosition": role,
-            "championName": picks[index], "championId": 100 + CHAMPIONS.index(picks[index]), "win": won,
+            "championName": picks[index], "championId": CHAMPION_IDS[picks[index]], "win": won,
             "kills": rng.randint(0, 12), "deaths": rng.randint(0, 9), "assists": rng.randint(0, 15),
             "totalMinionsKilled": rng.randint(20, 260) if role != "UTILITY" else rng.randint(5, 40),
             "neutralMinionsKilled": rng.randint(0, 20), "goldEarned": rng.randint(6000, 16000),
