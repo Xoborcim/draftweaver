@@ -4,7 +4,9 @@
 # IDs (the owner of the 0600 secret files) so that fresh named volumes are created with matching ownership;
 # Compose also runs the containers with `user: ${RIFTLAB_UID}:${RIFTLAB_GID}`. The defaults are deliberately not
 # 1000 so a missing setting is obvious in preflight rather than silently matching one particular host.
-FROM python:3.13-slim
+# Base image pinned by digest (python:3.13-slim, Debian 13, as built and accepted in M4 staging). Update it only through
+# the controlled dependency update process (docs/selfhosted/16-dependency-updates.md).
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 ARG RIFTLAB_UID=10001
 ARG RIFTLAB_GID=10001
 # Bounded network retries for flaky connections. TLS certificate verification stays enabled.
@@ -28,14 +30,22 @@ RUN test "${RIFTLAB_UID}" -gt 0 && test "${RIFTLAB_GID}" -gt 0 \
     getent passwd "${RIFTLAB_UID}" >/dev/null || useradd --system --uid "${RIFTLAB_UID}" --gid "${RIFTLAB_GID}" \
         --home-dir /app --no-create-home --shell /usr/sbin/nologin riftlab
 WORKDIR /app
+COPY deploy/requirements/server.txt deploy/requirements/build.txt /tmp/requirements/
 COPY pyproject.toml README.md ./
 COPY riftlab ./riftlab
+# Reproducible install: every runtime and build dependency comes from the hashed locks in deploy/requirements
+# (`--require-hashes` makes pip reject any file whose SHA-256 is not listed, and any unlisted package). Only wheels are
+# accepted, so nothing is compiled during the build. The project itself is then built offline
+# (`--no-index --no-build-isolation`) with the locked hatchling, so no unpinned build backend is downloaded.
 # The BuildKit cache mount (never part of the image) keeps every completely downloaded wheel across attempts and
-# builds, so a link that intermittently corrupts large TLS transfers (rejected by TLS, never installed) still makes
-# progress instead of restarting all downloads. Wheels are still verified by pip; TLS verification stays enabled.
+# builds, so a link that intermittently corrupts large TLS transfers (rejected by TLS or by the hash check, never
+# installed) still makes progress instead of restarting all downloads. TLS verification stays enabled.
 RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     rm -rf riftlab/node_modules riftlab/dist riftlab/ui \
-    && for attempt in 1 2 3 4 5 6; do env -u PIP_NO_CACHE_DIR pip install --cache-dir /root/.cache/pip ".[server]" && break; echo "pip install failed (attempt ${attempt}); retrying" >&2; sleep $((attempt * 10)); done \
+    && for attempt in 1 2 3 4 5 6; do env -u PIP_NO_CACHE_DIR pip install --cache-dir /root/.cache/pip --require-hashes --no-deps --only-binary :all: -r /tmp/requirements/server.txt -r /tmp/requirements/build.txt && break; echo "pip install failed (attempt ${attempt}); retrying" >&2; sleep $((attempt * 10)); done \
+    && pip install --no-index --no-deps --no-build-isolation . \
+    && pip uninstall -y hatchling pathspec pluggy trove-classifiers tomlkit packaging >/dev/null \
+    && pip check \
     && pip show riftlab >/dev/null \
     && install -d -o "${RIFTLAB_UID}" -g "${RIFTLAB_GID}" -m 0750 /data /backups /work
 USER ${RIFTLAB_UID}:${RIFTLAB_GID}

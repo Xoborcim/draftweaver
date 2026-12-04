@@ -25,7 +25,7 @@ from riftlab.server import SERVER_VERSION  # noqa: E402
 PREFIX = "draftweaver-staging"
 INCLUDE = [
     "pyproject.toml", "README.md", ".dockerignore", ".gitattributes",
-    "riftlab/**/*.py", "riftlab/certs/riotgames.pem",
+    "riftlab/**/*.py", "riftlab/certs/riotgames.pem", "deploy/requirements/*.txt", "deploy/requirements/*.in",
     "deploy/Dockerfile", "deploy/staging/compose.staging.yml", "deploy/staging/staging.env",
     "deploy/staging/*.sh", "deploy/staging/README.md", "docs/selfhosted/*.md",
 ]
