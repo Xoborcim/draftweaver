@@ -102,7 +102,7 @@ def main():
         info.size, info.mtime, info.mode = len(sums), mtime, 0o644
         tar.addfile(info, io.BytesIO(sums))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (out_dir / f"{name}.tar.gz.sha256").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    (out_dir / f"{name}.tar.gz.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())  # LF for sha256sum -c
     print(f"{archive}\n  files: {len(files)}  size: {archive.stat().st_size:,} bytes\n  sha256: {digest}"
           f"\n  audit: passed (no keys, databases, exports, real match IDs or PUUIDs){'  WARNING: built from a dirty tree' if dirty else ''}")
     return 0
