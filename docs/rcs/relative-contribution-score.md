@@ -3,6 +3,9 @@
 Status: design only, methodology `rcs-0.1-draft`. Scheduled after M3 (authorization) and after central analytics and
 population-data interfaces exist. Nothing here expands M2; M2 only guarantees that the data RCS needs is preserved.
 
+> **Roadmap:** RCS is delivered in M5.1 as part of Role Performance Profiles (friend suggestion FS-1). See
+> `docs/selfhosted/18-m5.1-m5.2-plan.md` for opponent adjustment, rank-history limits and the data audit.
+
 ## 1. What RCS is and is not
 
 RCS is a **retrospective, per-match, descriptive** estimate of how much each of the ten players contributed to their
