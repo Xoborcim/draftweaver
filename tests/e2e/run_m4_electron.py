@@ -440,6 +440,31 @@ def phase_invitation(base: Path, server: Server, facts: dict, alias_url: str):
     return report
 
 
+def phase_v1(base: Path, server: Server, facts: dict):
+    """v1.0 screens in the real window: Community, member profile, Overview with insights, Training, Data Sync,
+    post-game review; at two representative window sizes."""
+    out, userdata = base / "v1", base / "userdata-v1"
+    shutil.rmtree(userdata, ignore_errors=True)
+    client = api(server, facts)
+    me = client.get("/v1/me").json()["id"]
+    client.close()
+    screens = [("community", "/community"), ("member", f"/member/{me}"), ("overview", "/overview"),
+               ("training", "/training"), ("sync", "/sync"), ("review", "/review/{match}")]
+    steps = connect_steps(facts, server.url, username=facts["username"])
+    for width, height in ((1440, 900), (1100, 720)):
+        steps.append({"do": "resize", "name": f"resize:{width}", "width": width, "height": height})
+        steps += visit(f"{width}", facts, screens)
+    steps += [{"do": "route", "path": "/community", "waitFor": "[data-testid=member-card]", "timeout": 20000},
+              {"do": "dom", "name": "community:cards", "code": "document.querySelectorAll('[data-testid=member-card]').length"},
+              {"do": "dom", "name": "community:external", "code": "document.querySelectorAll('[data-testid=external-card]').length"},
+              {"do": "click", "name": "community:open", "selector": "[data-testid=member-card]"},
+              {"do": "waitFor", "name": "member:scope", "selector": "[data-testid=profile-scope]", "timeout": 20000},
+              {"do": "screenshot", "file": "member-opened.png"}]
+    report = electron(out, steps, userdata, facts)
+    report["secrets"] = scan_secrets(out, facts)
+    return report
+
+
 def make_cert(directory: Path, name: str, san: str, *, expired=False):
     directory.mkdir(parents=True, exist_ok=True)
     key, cert = directory / f"{name}.key", directory / f"{name}.pem"
@@ -537,6 +562,8 @@ def main():
     facts["match"], facts["champion"] = first["match_id"], first["champion_name"]
     client.close()
     try:
+        if "v1" in phases:
+            report["phases"]["v1"] = phase_v1(out, server, facts)
         if "providers" in phases:
             report["phases"]["providers"] = phase_providers(out, server, facts)
             report["server_after_providers"] = server.stats()

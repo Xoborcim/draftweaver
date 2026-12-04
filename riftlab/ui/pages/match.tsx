@@ -122,7 +122,7 @@ function Overview({ view, meta }: { view: Row; meta?: Row }) {
         <Stat label="CS" term="CS/min" value={int(self?.cs)} sub={num(self?.cs_min) + " per minute"} />
         <Stat label="Gold" value={kilo(self?.gold)} sub={<>Share {pct(self?.gold_share, 0)}<Info term="Gold share" /></>} />
         <Stat label="Champion damage" value={kilo(self?.damage_to_champions)} sub={<>Share {pct(self?.damage_share, 0)}<Info term="Damage share" /></>} />
-        <Stat label="Kill participation" term="Kill participation" value={pct(self?.kill_participation, 0)} sub={`${(self?.kills ?? 0) + (self?.assists ?? 0)} of ${own?.kills ?? "—"} team kills`} />
+        <Stat label="Kill participation" term="Kill participation" value={pct(self?.kill_participation, 0)} sub={`${(self?.kills ?? 0) + (self?.assists ?? 0)} of ${own?.kills ?? view.participants.filter((p: Row) => p.team_id === self?.team_id).reduce((n: number, p: Row) => n + (p.kills ?? 0), 0)} team kills`} />
         <Stat label="Vision score" term="Vision" value={self?.vision_score ?? "—"} sub={`${self?.wards_placed ?? "—"} placed · ${self?.wards_killed ?? "—"} cleared`} />
         <Stat label="Time dead" term="Time dead" value={self?.time_dead_s != null ? clock(self.time_dead_s * 1000) : "—"}
           sub={self?.time_dead_s != null && view.match.duration_s ? pct(self.time_dead_s / view.match.duration_s, 0) + " of the game" : undefined} />
@@ -139,7 +139,7 @@ function Overview({ view, meta }: { view: Row; meta?: Row }) {
       </Panel>
     </div>
     <div className="col side">
-      <Panel title="Teams">
+      {view.teams.length > 0 && <Panel title="Teams">
         {[own, enemy].filter(Boolean).map((team: Row) => <div key={team.team_id} className={cls("team-line", team.side)}>
           <div className="team-name"><b>{team.team_id === self?.team_id ? "Your team" : "Enemy team"}</b> <span>{team.side} side · {team.won ? "Victory" : team.won === false ? "Defeat" : "—"}</span></div>
           <div className="team-figures"><span><b>{team.kills}</b> kills</span><span><b>{kilo(team.gold)}</b> gold</span><span><b>{kilo(team.damage)}</b> damage</span></div>
@@ -147,7 +147,7 @@ function Overview({ view, meta }: { view: Row; meta?: Row }) {
             {label} <b>{value.kills}</b>{value.first ? "•" : ""}</span>)}</div>
           {team.bans?.length > 0 && <div className="bans"><small>Bans</small>{team.bans.map((ban: number) => <ChampIcon key={ban} id={ban} name={meta?.champions?.[ban]?.id} version={view.match.game_version} size={20} />)}</div>}
         </div>)}
-      </Panel>
+      </Panel>}
       <Panel title="Training goals" info="Each goal is evaluated for this single game. Block targets apply when the match counted toward a training block; otherwise the current goal version for this role is used.">
         {goals.goals.length ? <><p className="fine">{goals.block ? "Training block · " + goals.block.name : "Current " + (ROLES[self?.role] ?? "") + " targets"}</p>
           <ul className="goal-list" data-testid="match-goals">{goals.goals.map((g: Row) => <li key={g.goal} className={g.passed == null ? "na" : g.passed ? "ok" : "miss"}>

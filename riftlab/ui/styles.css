@@ -689,3 +689,7 @@ ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .insight-list span { color: var(--muted, #8b98a8); }
 .review-summary { margin: 12px 0; } .priorities { margin: 4px 0 0 18px; } .miss-text { color: #ff8b8b; }
 tr.self td { font-weight: 600; }
+
+.review-banner { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px;
+  background: rgba(78,163,216,.08); border: 1px solid rgba(78,163,216,.25); }
+.review-banner span { color: var(--muted, #8b98a8); flex: 1; } .review-banner button { margin-left: auto; }

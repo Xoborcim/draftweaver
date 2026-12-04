@@ -91,6 +91,11 @@ export async function runConnectedE2E(options: Options) {
           writeFileSync(join(directory, step.file), (await window.webContents.capturePage()).toPNG());
           record.file = step.file;
           break;
+        case "resize":  // representative window sizes (test mode only)
+          window.setContentSize(Number(step.width), Number(step.height));
+          await wait(step.settle ?? 300);
+          record.size = window.getContentSize();
+          break;
         case "metrics":
           record.metrics = options.metrics().map(m => ({ type: m.type, memoryMB: Math.round(m.memory.workingSetSize / 1024), cpu: m.cpu.percentCPUUsage }));
           break;

@@ -63,8 +63,30 @@ def _detail(match_id, number, rng, owner_role, queue, social=False):
         })
     info = {"queueId": queue, "mapId": 11, "gameMode": "CLASSIC", "gameVersion": "16.23.800.1000",
             "gameDuration": duration, "gameStartTimestamp": START_MS + number * 3_600_000,
-            "gameCreation": START_MS + number * 3_600_000 - 60_000, "participants": players}
+            "gameCreation": START_MS + number * 3_600_000 - 60_000, "participants": players,
+            "teams": _teams(number, players, picks)}
     return {"metadata": {"matchId": match_id, "participants": [p["puuid"] for p in players]}, "info": info}
+
+
+def _teams(number, players, picks):
+    """Riot's ``info.teams`` block (win, bans, objectives). Derived from the match number without drawing from the
+    shared random generator, so every other synthetic value stays exactly as before."""
+    teams = []
+    for team_id in (100, 200):
+        won = next(p["win"] for p in players if p["teamId"] == team_id)
+        seed = number * 7 + team_id
+        kills = sum(p["kills"] for p in players if p["teamId"] == team_id)
+        bans = [{"championId": CHAMPION_IDS[c], "pickTurn": i + 1}
+                for i, c in enumerate(c for c in CHAMPIONS if c not in picks) if i < 5]
+        teams.append({"teamId": team_id, "win": won, "bans": bans if team_id == 100 else bans[::-1], "objectives": {
+            "champion": {"first": team_id == 100, "kills": kills},
+            "tower": {"first": won, "kills": (7 + seed % 4) if won else seed % 5},
+            "dragon": {"first": won, "kills": (2 + seed % 3) if won else seed % 3},
+            "baron": {"first": won and seed % 2 == 0, "kills": 1 if won and seed % 2 == 0 else 0},
+            "riftHerald": {"first": not won, "kills": 1 if not won else 0},
+            "horde": {"first": won, "kills": 3 + seed % 4 if won else 6 - (3 + seed % 4)},
+            "inhibitor": {"first": won, "kills": 1 + seed % 2 if won else 0}}})
+    return teams
 
 
 def _timeline(detail, rng):

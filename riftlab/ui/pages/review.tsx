@@ -14,8 +14,9 @@ export function ReviewPage({ id }: { id: string }) {
   return <div className="review-page" data-testid="review-page" data-timeline={view ? String(!!view.timeline?.available) : "loading"}>
     <div className="review-banner" role="note">
       <strong>Post-game review</strong>
-      {view && !view.timeline?.available && <span data-testid="review-no-timeline">Riot has not published this match's timeline yet. Laning, deaths and
-        economy over time are not shown until it arrives; the next refresh fetches it automatically.</span>}
+      {view && !view.timeline?.available && <span data-testid="review-no-timeline">{Date.now() - (view.match.started_ms ?? 0) < 2 * 86_400_000
+        ? "Riot has not published this match's timeline yet. Laning, deaths and economy over time appear once it arrives; the next refresh fetches it automatically."
+        : "No timeline is stored for this match, so laning, deaths and economy over time are not available."}</span>}
       <button className="ghost small" onClick={() => go("/sync")}>Data sync</button>
     </div>
     {view && <Summary view={view} />}

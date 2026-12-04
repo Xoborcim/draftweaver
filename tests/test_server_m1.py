@@ -561,6 +561,13 @@ def test_every_writable_mount_is_owned_by_runtime_user_and_checked(path):
             assert service["volumes"] == ["pgdata:/var/lib/postgresql/data"]  # owned by the image's postgres user
             assert not tmpfs_entries(service)
             continue
+        if name == "mock-riot":  # staging-only synthetic Riot API: stateless, unprivileged, internal, no secrets
+            assert path == STAGING_COMPOSE
+            assert service["user"] == "2001:2002" and service["read_only"] is True and service["cap_drop"] == ["ALL"]
+            assert not service.get("volumes") and not service.get("ports") and not service.get("secrets")
+            assert list(service["networks"]) == ["backend"]
+            assert all(e.split(":")[0] in pf.SHARED_TMP_DIRS for e in tmpfs_entries(service)), tmpfs_entries(service)
+            continue
         role = role_of[name]
         assert service["user"] == "2001:2002" and service["read_only"] is True and service["cap_drop"] == ["ALL"]
         checked = set(pf.WRITABLE_DIRS[role]) | set(pf.MOUNTED_WRITABLE_DIRS.get(role, []))

@@ -85,7 +85,7 @@ if wait_ready 240; then pass "stack ready after $((SECONDS - start)) s (cold sta
 log ""; log "## Database and API"
 check "postgres accepts connections" "${COMPOSE[@]}" exec -T postgres pg_isready -U riftlab_staging -d riftlab_staging
 [ "$(docker inspect -f '{{.State.ExitCode}}' draftweaver-staging-migrate 2>/dev/null)" = 0 ] && pass "migrate container exited 0" || fail "migrate container exited 0"
-[ "$(sql 'SELECT version_num FROM server_alembic_version' | tr -d '[:space:]')" = s0003_auth ] && pass "schema at s0003_auth" || fail "schema at s0003_auth"
+[ "$(sql 'SELECT version_num FROM server_alembic_version' | tr -d '[:space:]')" = s0004_sync ] && pass "schema at s0004_sync" || fail "schema at s0004_sync"
 [ "$(curl -s "$BASE/v1/health" | json 'd["status"]')" = ok ] && pass "GET /v1/health" || fail "GET /v1/health"
 ready=$(curl -s "$BASE/v1/ready")
 [ "$(echo "$ready" | json 'd["checks"]')" = "{'database': 'ok', 'migrations': 'ok', 'worker': 'ok'}" ] && pass "GET /v1/ready (database, migrations, worker)" || fail "GET /v1/ready" "$ready"
@@ -216,8 +216,8 @@ else
 fi
 partials=$(find "$BACKUP_HOST" -maxdepth 1 -name '.partial-*' 2>/dev/null | head -3)
 [ -z "$partials" ] && pass "no partial recovery points left in backup storage" || fail "partial recovery points" "$partials"
-plain=$(find "$BACKUP_HOST" -type f ! -name '*.gpg' ! -name manifest.json ! -name SHA256SUMS ! -name COMPLETE 2>/dev/null | head -5)
-[ -z "$plain" ] && pass "backup storage holds only ciphertext, manifests, checksums and markers" || fail "backup storage contents" "$plain"
+plain=$(find "$BACKUP_HOST" -type f ! -name '*.gpg' ! -name manifest.json ! -name SHA256SUMS ! -name COMPLETE ! -name PROTECTED 2>/dev/null | head -5)
+[ -z "$plain" ] && pass "backup storage holds only ciphertext, manifests, checksums and markers (COMPLETE, PROTECTED)" || fail "backup storage contents" "$plain"
 if ! grep -rqsF "$db_pw" "$BACKUP_HOST" && ! grep -rqsF "$fake_key" "$BACKUP_HOST"; then
   pass "no credentials in backup storage"; else fail "no credentials in backup storage"; fi
 
@@ -268,6 +268,24 @@ for c in json.load(open(sys.argv[1]))['checks']:
   log "m4 view seconds: $(python3 -c "import json,sys; v=json.load(open(sys.argv[1]))['view_seconds']; print(json.dumps({'first': v['first_summary'], 'cached': v['cached_summary']}))" "reports/m4-check-${STAMP}.json") (total $((SECONDS - start)) s)"
 else
   fail "m4 check run" "see reports/m4-check-${STAMP}.json"
+fi
+log ""; log "## M5: automatic match synchronization (worker + internal mock Riot, synthetic accounts)"
+start=$SECONDS
+check "mock-riot service healthy" sh -c "[ \"\$(docker inspect -f '{{.State.Health.Status}}' draftweaver-staging-mock-riot)\" = healthy ]"
+check "mock-riot publishes no port" sh -c "[ -z \"\$(docker port draftweaver-staging-mock-riot)\" ]"
+[ "$(cli sync status | json 'd["mode"]')" = mock ] && pass "collection mode is mock (live not activated)" || fail "collection mode is mock"
+"${COMPOSE[@]}" run --rm -T tools "riftlab-server m5-check --base-url http://api:8443 --mock-url http://mock-riot:8099 --report /work/m5.json >/dev/null 2>&1; cat /work/m5.json"   > "reports/m5-check-${STAMP}.json" 2>/dev/null
+m5_total=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['checks']))" "reports/m5-check-${STAMP}.json" 2>/dev/null)
+if [ -n "$m5_total" ]; then
+  while IFS=$'	' read -r ok name detail; do
+    [ "$ok" = True ] && pass "m5: ${name}" || fail "m5: ${name}" "$detail"
+  done < <(python3 -c "
+import json, sys
+for c in json.load(open(sys.argv[1]))['checks']:
+    print(c['ok'], c['check'], c['detail'].replace('	', ' '), sep='	')" "reports/m5-check-${STAMP}.json")
+  log "m5 timings: $(python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))['timings'])[:600])" "reports/m5-check-${STAMP}.json") (total $((SECONDS - start)) s)"
+else
+  fail "m5 check run" "see reports/m5-check-${STAMP}.json"
 fi
 api_logs=$("${COMPOSE[@]}" logs --no-color api 2>&1)
 if ! echo "$api_logs" | grep -qE 'rl[ari]_[A-Za-z0-9_-]{16}|Bearer rl[ari]_|"password"'; then
