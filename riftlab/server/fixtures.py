@@ -8,6 +8,7 @@ archive's Match-V5 parsers accept, so the full import and validation path can be
 from __future__ import annotations
 
 from contextlib import closing
+import gzip
 import json
 from pathlib import Path
 import random
@@ -81,8 +82,12 @@ def _timeline(detail, rng):
     return {"metadata": detail["metadata"], "info": {"frameInterval": 60_000, "frames": frames}}
 
 
-def build(path: Path, *, matches=24, seed=7, social=False):
+def build(path: Path, *, matches=24, seed=7, social=False, first=1):
     """Create a synthetic SQLite archive at ``path`` (which must not exist). Returns a summary.
+
+    ``first`` keeps only matches ``first..matches``. Every match is still generated in order, so a match has the same
+    raw bytes in every snapshot built with the same seed: snapshots model older, newer and overlapping desktop
+    archives of the same account.
 
     ``social=True`` adds recurring synthetic friends, Duo Lab teammate tables and preferences (including a private
     free-text note that must never leave the desktop), Team Lab members with role settings, official rank
@@ -98,12 +103,15 @@ def build(path: Path, *, matches=24, seed=7, social=False):
         archive.remember_account(Account(puuid=OWNER_PUUID, gameName="Staging Owner", tagLine="TEST"))
         for number in range(1, matches + 1):
             match_id = f"ST1_{number:010d}"
-            archive.enqueue(OWNER_PUUID, [match_id])
             detail = _detail(match_id, number, rng, "BOTTOM" if number % 3 else "UTILITY", 420 if number % 4 else 440,
                              social=social)
+            timeline = _timeline(detail, rng) if number % 6 else None  # some matches deliberately have no timeline
+            if number < first:
+                continue
+            archive.enqueue(OWNER_PUUID, [match_id])
             archive.save(OWNER_PUUID, match_id, "detail", json.dumps(detail).encode())
-            if number % 6:  # some matches deliberately have no timeline
-                archive.save(OWNER_PUUID, match_id, "timeline", json.dumps(_timeline(detail, rng)).encode())
+            if timeline is not None:
+                archive.save(OWNER_PUUID, match_id, "timeline", json.dumps(timeline).encode())
         if social:
             _social(db, archive, settings)
         tables = ("matches", "participants", "raw_responses", "timeline_frames", "timeline_deaths")
@@ -146,3 +154,37 @@ def _social(db, archive, settings):
         db.execute("INSERT INTO scan_pages VALUES (?,?,'all',?)", (OWNER_PUUID, owner_region, "0" * 64))
     set_roles(archive, "self", ["BOTTOM"], ["JUNGLE"], ["UTILITY"])
     set_roles(archive, "friend-synthetic0", ["UTILITY"], [], ["MIDDLE"])
+
+
+def friend_view(source: Path, path: Path, friend_index=0):
+    """A second desktop archive owned by synthetic friend ``friend_index``, holding the **same raw responses** as
+    ``source`` for every match the friend played in, with the friend's own discoveries and Duo Lab index. Models two
+    friends importing overlapping archives: shared matches must stay one canonical record on the server."""
+    from riftlab.duo_store import discover_teammates
+    path = Path(path)
+    if path.exists():
+        raise FileExistsError(f"{path} already exists; fixtures never overwrite files.")
+    name, puuid = FRIENDS[friend_index]
+    migrate(path)
+    settings = Settings(riot_id=f"{name}#TEST", database=path)
+    with closing(connect(source, read_only=True)) as src:
+        matches = [row[0] for row in src.execute(
+            "SELECT DISTINCT p.match_id FROM participants p JOIN resources r USING(match_id) "
+            "WHERE p.puuid=? AND r.kind='detail' AND r.status='stored' ORDER BY p.match_id", (puuid,))]
+        raw = {}
+        for match_id in matches:
+            for kind, body in src.execute(
+                    "SELECT a.kind, a.body_gzip FROM resources r JOIN raw_responses a ON a.match_id=r.match_id "
+                    "AND a.kind=r.kind AND a.sha256=r.sha256 WHERE r.match_id=? AND r.status='stored'", (match_id,)):
+                raw[(match_id, kind)] = gzip.decompress(body)
+    with closing(connect(path)) as db:
+        archive = Archive(db, settings)
+        archive.remember_account(Account(puuid=puuid, gameName=name, tagLine="TEST"))
+        for match_id in matches:
+            archive.enqueue(puuid, [match_id])
+            for kind in ("detail", "timeline"):
+                if (match_id, kind) in raw:
+                    archive.save(puuid, match_id, kind, raw[(match_id, kind)])
+        discover_teammates(archive)
+        validation = archive.validate()
+    return {"path": str(path), "owner": settings.riot_id, "matches": len(matches), "valid": validation["valid"]}

@@ -133,14 +133,17 @@ def run(database, database_url, workdir: Path, *, matches=120, backup_root: Path
     report = import_archive(source, database, workdir / "import", settings=settings)
     timings["import_s"] = round(time.monotonic() - started, 1)
     regression = report["stages"].get("regression_from_server", {})
+    cohort = report["stages"].get("regression", {}).get("cohort", {})
     check(f"central import of {matches}-match social fixture verified", report["status"] == "verified",
           f"{timings['import_s']} s; discrepancies {len(report['discrepancies'])}")
-    check("regression checks recomputed from the server database identical to source",
-          regression.get("identical_to_source"), f"{regression.get('checks')} checks")
-    derived = report["stages"].get("derived", {})
-    check("Duo Lab teammate data regenerated identical to source",
-          derived and all(entry.get("identical") for entry in derived.values()),
-          ", ".join(f"{name} {entry.get('regenerated')}" for name, entry in derived.items() if isinstance(entry, dict)))
+    check("regression checks identical to source (server rows for the cohort, and the server database directly)",
+          cohort.get("identical_to_source") and regression.get("identical_to_source"), f"{regression.get('checks')} checks")
+    duo = report["stages"].get("duo_lab", {})
+    check("Duo Lab index derived on the server identical to the source cohort and self-consistent",
+          duo and all(entry["cohort_identical"] and entry["server_index_consistent"] and entry["server_groups_consistent"]
+                      for entry in duo.values()),
+          ", ".join(f"{entry['cohort_appearances']} appearances on {entry['cohort_matches']} matches, groups "
+                    f"{entry['recurring_groups']}" for entry in duo.values()))
     counts = table_counts(database)
 
     started = time.monotonic()

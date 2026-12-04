@@ -27,7 +27,7 @@ from riftlab.identity import PUUID, intentionally_hidden, visible_riot_id
 from riftlab.server.db import schema as s
 
 
-def _candidates(connection, owner):
+def _candidates(connection, owner, *, pending_only=True):
     d, m, p, r = s.discoveries, s.matches, s.participants, s.resources
     joins = (d.join(m, m.c.match_id == d.c.match_id)
              .join(p, and_(p.c.match_id == m.c.match_id, p.c.puuid == d.c.puuid))
@@ -37,7 +37,7 @@ def _candidates(connection, owner):
                           s.teammate_accounts.c.owner_puuid == owner[0], s.teammate_accounts.c.region == owner[1])
     query = (select(m.c.match_id, m.c.started_ms, p.c.team_id).select_from(joins)
              .where(d.c.puuid == owner[0], d.c.region == owner[1], m.c.map_id.in_((10, 11, 12)),
-                    p.c.team_id.in_((100, 200)), ~done)
+                    p.c.team_id.in_((100, 200)), *((~done,) if pending_only else ()))
              .order_by(m.c.match_id))
     return connection.execute(query).mappings().all()
 
@@ -61,10 +61,56 @@ def _latest(left, right):
                 else_=func.coalesce(left, right))
 
 
-def _remember(database, connection, owner, match, player):
+def eligible(owner, match, player):
+    """The single teammate rule (identical to ``duo_store.remember_teammate``): same team as the owner, a well-formed
+    visible PUUID that is not the owner's. Returns the teammate PUUID or ``None``."""
     puuid = player.get("puuid")
     if (player.get("teamId") != match["team_id"] or not isinstance(puuid, str) or puuid == owner[0]
             or not PUUID.fullmatch(puuid) or intentionally_hidden(player)):
+        return None
+    return puuid
+
+
+def derive(owner, matches, detail_for):
+    """Pure derivation over a match cohort. ``matches`` are candidate rows (match_id, started_ms, team_id);
+    ``detail_for(match_id)`` returns the parsed detail. Returns appearances ``{(teammate_puuid, match_id,
+    participant_id)}`` and aliases ``{(teammate_puuid, riot_id): (first_seen_ms, last_seen_ms)}``, keyed by PUUID so
+    results from different databases (with different partner IDs) compare directly."""
+    appearances, aliases = set(), {}
+    for match in matches:
+        for player in detail_for(match["match_id"])["info"]["participants"]:
+            puuid = eligible(owner, match, player)
+            if puuid is None:
+                continue
+            appearances.add((puuid, match["match_id"], player["participantId"]))
+            alias = visible_riot_id(player)
+            if alias is not None:
+                started = match["started_ms"]
+                first, last = aliases.get((puuid, alias), (started, started))
+                aliases[(puuid, alias)] = (_min(first, started), _max(last, started))
+    return appearances, aliases
+
+
+def _min(left, right):
+    return right if left is None else left if right is None else min(left, right)
+
+
+def _max(left, right):
+    return right if left is None else left if right is None else max(left, right)
+
+
+def server_detail(connection):
+    return lambda match_id: _detail(connection, match_id)
+
+
+def server_candidates(connection, owner):
+    """Every candidate match of ``owner`` on the server (not only unindexed ones)."""
+    return _candidates(connection, owner, pending_only=False)
+
+
+def _remember(database, connection, owner, match, player):
+    puuid = eligible(owner, match, player)
+    if puuid is None:
         return 0
     t = s.teammate_accounts
     database.insert_ignore(connection, t, [{"partner_id": f"partner-{uuid4().hex}", "owner_puuid": owner[0],

@@ -43,6 +43,7 @@ from riftlab.config import Settings
 from riftlab.db import connect
 from riftlab.regression import verify as regression_checks
 from riftlab.server import SERVER_VERSION
+from riftlab.server import import_verify
 from riftlab.server.db import schema, utcnow
 from riftlab.server.importer import file_sha256, snapshot
 
@@ -74,6 +75,11 @@ NOT_IMPORTED = {
     "teammate_preferences.notes": "free-text private notes stay on the desktop",
 }
 STORED = ("stored", "invalid")
+# Per-archive provenance, not content: the first import's value is kept; differences are reported, not failed.
+# (A friend's archive discovers the same match at another position and fetched it at another time.)
+PROVENANCE = {"discoveries": {"ordinal"}, "raw_responses": {"fetched_at"}}
+# Owner choices: the server copy is authoritative after the first import; conflicting source rows are reported.
+OWNER_CHOICES = {"teammate_preferences", "team_members", "team_owner_preferences"}
 
 
 class ImportFailed(RuntimeError):
@@ -191,7 +197,7 @@ def _duo_owners(db, settings):
 
 def _verify_table(database, source, name, table, key, rule, chunk_rows, partners, members):
     columns = _columns(source, name, table)
-    missing = differing = newer = 0
+    missing = differing = newer = provenance = kept_server = 0
     for _, rows in _stream(source, name, columns, key, chunk_rows):
         rows = _translate(name, rows, partners, members)
         if name == "teammate_accounts":
@@ -214,13 +220,19 @@ def _verify_table(database, source, name, table, key, rule, chunk_rows, partners
                         continue
                     target = {c: bytes(v) if isinstance(v, memoryview) else v for c, v in target.items()}
                     if target != row:
-                        if rule.startswith("newer:") and (target[rule[6:]] or 0) > (row[rule[6:]] or 0):
+                        changed = {c for c in row if target.get(c) != row[c]}
+                        if changed <= PROVENANCE.get(name, set()):
+                            provenance += 1
+                        elif rule.startswith("newer:") and (target[rule[6:]] or 0) > (row[rule[6:]] or 0):
                             newer += 1
                         elif rule == "resource" and (target["checked_at"] or 0) >= (row["checked_at"] or 0):
                             newer += 1
+                        elif name in OWNER_CHOICES:
+                            kept_server += 1
                         else:
                             differing += 1
-    return {"missing": missing, "differing": differing, "kept_newer": newer}
+    return {"missing": missing, "differing": differing, "kept_newer": newer, "provenance_differs": provenance,
+            "kept_server_choice": kept_server}
 
 
 def _verify_raw(database, chunk_rows):
@@ -373,18 +385,13 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
         duo_owners = _duo_owners(db, settings)
         report["stages"]["teammates"] = {f"owner{index}": teammates.regenerate(database, owner, cancel=cancel)
                                          for index, owner in enumerate(duo_owners)}
-        derived = {}
-        with database.read() as connection:
-            for name in DERIVED_SOURCE_TABLES:
-                expected = _derived_source(db, name)
-                if expected is None:
-                    derived[name] = "absent in source"
-                    continue
-                actual = _derived_target(connection, name, set(duo_owners))
-                derived[name] = {"source": len(expected), "regenerated": len(actual), "identical": expected == actual}
-                if expected != actual:
-                    fail(f"Regenerated {name} differ from the source ({len(actual)} regenerated, {len(expected)} source).")
-        report["stages"]["derived"] = derived
+        progress("Verifying the Duo Lab index on the source's match cohort and the server's full history.")
+        duo = {}
+        for index, owner in enumerate(duo_owners):
+            duo[f"owner{index}"], problems = import_verify.verify_duo(database, db, owner)
+            for problem in problems:
+                fail(problem)
+        report["stages"]["duo_lab"] = duo
 
         progress("Verifying every source row in the target.")
         with database.read() as connection:
@@ -400,16 +407,30 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
             fail("Raw responses failed checksum verification in the target.")
         report["stages"]["verify"] = verify
 
-    if source_checks:
-        progress("Recomputing the regression checks from the server database.")
-        with database.read() as connection:
-            target_checks = {key: value["observed"] for key, value in
-                             regression_checks(server_archive(connection, settings)).items()}
-        differing = sorted(key for key in source_checks if source_checks[key] != target_checks.get(key))
-        report["stages"]["regression_from_server"] = {"checks": len(target_checks), "identical_to_source": not differing,
-                                                     "differing": differing}
-        if differing:
-            fail("Regression checks computed from the server database differ from the source.")
+        if source_checks:
+            progress("Recomputing the regression checks from the server's rows for the source's match cohort.")
+            account = Archive(db, settings).account()
+            regression = {"scope": "source cohort",
+                          "cohort": import_verify.cohort_regression(database, db, PLAN, settings, source_checks, workdir)}
+            if not regression["cohort"]["archive_valid"] or not regression["cohort"]["identical_to_source"]:
+                fail("Regression checks on the server's rows for the source's cohort differ from the source.")
+            same, source_count, server_count = import_verify.owner_cohorts_equal(database, db, account)
+            if same:
+                progress("Recomputing the regression checks directly from the server database.")
+                with database.read() as connection:
+                    target_checks = {key: value["observed"] for key, value in
+                                     regression_checks(server_archive(connection, settings)).items()}
+                differing = sorted(key for key in source_checks if source_checks[key] != target_checks.get(key))
+                report["stages"]["regression_from_server"] = {"checks": len(target_checks),
+                                                             "identical_to_source": not differing,
+                                                             "differing": differing}
+                regression["scope"] = "source cohort and whole server (same cohort)"
+                if differing:
+                    fail("Regression checks computed from the server database differ from the source.")
+            else:
+                regression["server"] = (f"not comparable: the server holds {server_count} matches for this account, "
+                                        f"the source {source_count}")
+            report["stages"]["regression"] = regression
 
     for owner in owners:
         bump_generation(database, owner)

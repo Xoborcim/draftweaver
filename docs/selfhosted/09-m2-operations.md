@@ -42,6 +42,29 @@ without recollection.
    regression checks **from the server database** through the compatibility layer and require equality with the source.
 6. Bump each owner's generation (cache invalidation) and record the batch with its report.
 
+### Overlapping archives (since the overlap fix)
+
+The shared server receives repeated imports, older and newer snapshots of one account, and friends' archives that
+contain the same matches. Each match stays **one canonical record** (matches, participants, frames, raw responses and
+resources keyed by match); every account keeps its own discovery rows, so account-to-match relationships are
+preserved. Verification compares **equivalent cohorts**, never a snapshot with the owner's whole server history:
+
+* **Row checks**: content columns must be identical. Per-archive provenance (discovery `ordinal`, raw `fetched_at`)
+  keeps the first import's value and is reported as `provenance_differs`. Conflicting owner choices keep the server
+  copy and are reported as `kept_server_choice`. Newer accounts, resources and scans are reported as `kept_newer`.
+* **Duo Lab** (`riftlab.server.import_verify`): on the source's own candidate matches, server appearances must equal
+  a derivation from the source's raw details exactly (by teammate PUUID). The server's whole index for the owner must
+  equal a fresh derivation from the server's raw details, and its recurring groups a recomputation. Every source alias
+  range must lie within the server's. A stale desktop index (not refreshed after a sync) is reported; a source row that
+  the raw details contradict is a discrepancy.
+* **Regression checks**: recomputed on a SQLite archive rebuilt from the **server's rows for exactly the source's
+  keys**. When the server holds the same matches for the account as the source, they are also computed directly from
+  the server database.
+
+Tested on SQLite and PostgreSQL (`tests/test_server_m2_overlap.py`): repeated archives, older after newer, newer after
+older, partial overlaps across four imports, two owners sharing matches in both orders, interrupted overlapping import
+with retry, stale and contradicting desktop indexes, and conflicting owner choices.
+
 Not imported: `api_requests`, `api_limits`, `api_cooldowns` (desktop rate-limit state), Duo snapshot tables (derived
 display caches) and `teammate_preferences.notes` (private free text).
 

@@ -89,7 +89,9 @@ def test_full_import_is_verified_byte_identical_and_idempotent(database, source,
     assert sha(source) == before  # the source archive is never modified
     stages = report["stages"]
     assert stages["regression_from_server"]["identical_to_source"]
-    assert all(entry["identical"] for entry in stages["derived"].values()), stages["derived"]
+    assert stages["regression"]["cohort"]["identical_to_source"]
+    assert all(entry["cohort_identical"] and entry["server_index_consistent"] and entry["server_groups_consistent"]
+               and entry["recurring_groups"] == "identical to source" for entry in stages["duo_lab"].values())
     with closing(sqlite3.connect(source)) as src, database.read() as connection:
         raw = {(m, k): (bytes(b), s) for m, k, b, s in src.execute(
             "SELECT match_id, kind, body_gzip, sha256 FROM raw_responses")}
