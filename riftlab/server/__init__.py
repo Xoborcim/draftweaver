@@ -1,7 +1,7 @@
 """Self-hosted RiftLab server (M1 foundation, M2 archive, M3 identity, M4 desktop views). The desktop application does not
 import this package."""
 
-SERVER_VERSION = "0.8.0.dev1"
+SERVER_VERSION = "0.8.0.dev2"
 # Client compatibility contract (``GET /v1/compat``): the API generation and the oldest desktop that understands it.
 # Raise API_REVISION for additive changes the desktop relies on; MINIMUM_DESKTOP when old desktops would misbehave.
 API_GENERATION = 1
