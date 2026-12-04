@@ -200,25 +200,22 @@ job=$(cli jobs enqueue analytics_warm --priority 7 --payload "{\"riot_id\": \"${
 cli jobs wait "$job" --state done --timeout 900 >/dev/null && pass "worker analytics_warm job ($((SECONDS - start)) s)" || fail "worker analytics_warm job" "$(cli jobs show "$job" | head -c 400)"
 rm -f "staging-imports/${fixture}" 2>/dev/null || "${COMPOSE[@]}" run --rm -T -v "$PWD/staging-imports:/imports-rw" tools "rm -f /imports-rw/${fixture}" >/dev/null 2>&1
 
-# Worker backup job with a public key only. Without an operator-provided staging key, an ephemeral key pair is made
-# in the tools container's tmpfs, only its public half is written to staging-config/, and the private half is
-# discarded when the container exits: that recovery point is deliberately undecryptable (ciphertext checks only).
-ephemeral=0
-if [ ! -s staging-config/backup-public-key.asc ]; then
-  "${COMPOSE[@]}" run --rm -T -v "$PWD/staging-config:/config-rw" tools \
-    "mkdir -m 700 /work/g && gpg --batch --homedir /work/g --pinentry-mode loopback --passphrase '' --quick-gen-key 'Staging Discarded Key <staging@invalid>' default default 1d 2>/dev/null; gpg --batch --homedir /work/g --armor --export > /config-rw/backup-public-key.asc" >/dev/null 2>&1 \
-    && [ -s staging-config/backup-public-key.asc ] && ephemeral=1
+# Worker backup job. The homelab only ever holds the operator's staging PUBLIC key (staging-config/
+# backup-public-key.asc, made and kept off-server with its private half); no key pair is generated here. Without it,
+# the job must be rejected at once (no retries) and leave nothing in the backup directory.
+if [ -s staging-config/backup-public-key.asc ]; then
+  start=$SECONDS
+  job=$(cli jobs enqueue backup --priority 8 | json 'd["id"]')
+  if cli jobs wait "$job" --state done --timeout 900 >/dev/null; then
+    point=$(cli jobs show "$job" | json 'd["result"]["recovery_point"]')
+    verified=$(cli backup verify "$point" | json 'd["ok"]')
+    [ "$verified" = True ] && [ -f "${BACKUP_HOST}/${point}/COMPLETE" ]       && pass "worker backup job: encrypted recovery point ${point} ($((SECONDS - start)) s, ciphertext verified)"       || fail "worker backup job" "verify: $verified"
+  else fail "worker backup job" "$(cli jobs show "$job" | head -c 600)"; fi
+else
+  fail "worker backup job" "staging-config/backup-public-key.asc missing: install the operator's staging public key"
 fi
-start=$SECONDS
-job=$(cli jobs enqueue backup --priority 8 | json 'd["id"]')
-if cli jobs wait "$job" --state done --timeout 900 >/dev/null; then
-  point=$(cli jobs show "$job" | json 'd["result"]["recovery_point"]')
-  verified=$(cli backup verify "$point" | json 'd["ok"]')
-  [ "$verified" = True ] && [ -f "${BACKUP_HOST}/${point}/COMPLETE" ] \
-    && pass "worker backup job: encrypted recovery point ${point} ($((SECONDS - start)) s, ciphertext verified$([ $ephemeral = 1 ] && echo ', ephemeral key'))" \
-    || fail "worker backup job" "verify: $verified"
-else fail "worker backup job" "$(cli jobs show "$job" | head -c 600)"; fi
-[ "$ephemeral" = 1 ] && rm -f staging-config/backup-public-key.asc
+partials=$(find "$BACKUP_HOST" -maxdepth 1 -name '.partial-*' 2>/dev/null | head -3)
+[ -z "$partials" ] && pass "no partial recovery points left in backup storage" || fail "partial recovery points" "$partials"
 plain=$(find "$BACKUP_HOST" -type f ! -name '*.gpg' ! -name manifest.json ! -name SHA256SUMS ! -name COMPLETE 2>/dev/null | head -5)
 [ -z "$plain" ] && pass "backup storage holds only ciphertext, manifests, checksums and markers" || fail "backup storage contents" "$plain"
 if ! grep -rqsF "$db_pw" "$BACKUP_HOST" && ! grep -rqsF "$fake_key" "$BACKUP_HOST"; then

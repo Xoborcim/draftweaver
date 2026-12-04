@@ -1,6 +1,6 @@
 # M2 plan: central data migration, persistence and backups
 
-**Status (0.6.0.dev1):** implemented on branch `feature/m2-central-archive` from checkpoint `v0.5.0-m1`, awaiting the homelab staging acceptance run. Operations, privacy boundaries and backup semantics: `09-m2-operations.md`. M3 (authentication) does not start before M2 passes on the homelab. Production is not created before M2's own staging pass.
+**Status (0.6.0.dev2):** implemented on branch `feature/m2-central-archive` from checkpoint `v0.5.0-m1`. The 0.6.0.dev1 homelab run (47 passed, 3 failed) found three defects, fixed in 0.6.0.dev2 (`deploy/staging/README.md`); awaiting the 0.6.0.dev2 run and the off-server recovery drill. Operations, privacy boundaries and backup semantics: `09-m2-operations.md`. M3 (authentication) does not start before M2 passes on the homelab. Production is not created before M2's own staging pass.
 
 **Gate (met):** 0.5.0.dev3 passed all 37 homelab smoke checks (host preflight 16/16, container 22/22).
 

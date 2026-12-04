@@ -619,7 +619,7 @@ def test_dev3_scripts_check_tmpfs_and_backups():
     smoke = (ROOT / "deploy" / "staging" / "smoke-test.sh").read_text(encoding="utf-8")
     assert "tools /work tmpfs owned by" in smoke and "worker /backups bind mount writable" in smoke
     env = (ROOT / "deploy" / "staging" / "staging.env").read_text(encoding="utf-8")
-    assert "STAGING_IMAGE_TAG=0.6.0-dev1" in env
+    assert "STAGING_IMAGE_TAG=0.6.0-dev2" in env
     for path in (STAGING_COMPOSE, PRODUCTION_COMPOSE, ROOT / "deploy" / "Dockerfile"):
         text = path.read_text(encoding="utf-8")
         assert "mode=1777" not in text and "mode=0777" not in text and "chmod 777" not in text

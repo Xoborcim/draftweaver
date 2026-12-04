@@ -509,7 +509,7 @@ def test_staging_acceptance_passes_every_check_in_a_temporary_database(pg_tools,
                        environment="staging", backup_dir=tmp_path / "backups")
     with pg_database.read() as connection:
         live = backups.facts(connection)
-    result = acceptance.run_isolated(cfg, tmp_path / "work", matches=30)
+    result = acceptance.run_isolated(cfg, tmp_path / "work", matches=30, ephemeral_key=True)
     assert [check["name"] for check in result["checks"] if not check["ok"]] == []
     assert len(result["checks"]) >= 17 and result["ok"]
     with pg_database.read() as connection:
@@ -518,3 +518,124 @@ def test_staging_acceptance_passes_every_check_in_a_temporary_database(pg_tools,
             "SELECT count(*) FROM pg_database WHERE datname LIKE 'riftlab_acceptance%' "
             "OR datname LIKE 'riftlab_restore%'")).scalar()
     assert leftovers == 0
+
+
+# ----------------------------------------------------------------------------------------------- homelab staging fixes
+def test_snapshot_falls_back_to_a_private_copy_when_the_source_directory_is_read_only(social_fixture, tmp_path,
+                                                                                    monkeypatch):
+    """A WAL archive in a read-only directory cannot be opened with ``mode=ro`` (SQLite must create ``-shm``). The
+    snapshot then copies the bytes privately; the source is never written."""
+    from riftlab.server import importer
+    source = tmp_path / "imports" / "archive.sqlite3"
+    source.parent.mkdir()
+    shutil.copyfile(social_fixture, source)
+    with closing(sqlite3.connect(source)) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    before = sha(source)
+    real, calls = importer._backup, []
+
+    def read_only_directory(uri, destination):
+        calls.append(uri)
+        if uri.endswith("?mode=ro"):
+            raise sqlite3.OperationalError("unable to open database file")
+        return real(uri, destination)
+    monkeypatch.setattr(importer, "_backup", read_only_directory)
+    target = tmp_path / "work"
+    target.mkdir()
+    importer.snapshot(source, target / "snap.sqlite3")
+    assert len(calls) == 2 and sha(source) == before
+    assert sorted(path.name for path in target.iterdir()) == ["snap.sqlite3"]  # private copy removed
+    with closing(sqlite3.connect(target / "snap.sqlite3")) as copy, closing(sqlite3.connect(social_fixture)) as orig:
+        assert copy.execute("SELECT count(*), max(match_id) FROM matches").fetchone() == \
+            orig.execute("SELECT count(*), max(match_id) FROM matches").fetchone()
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX directory permissions as a non-root user")
+def test_central_import_reads_an_archive_from_a_read_only_directory(database, social_fixture, tmp_path):
+    imports = tmp_path / "imports"
+    imports.mkdir()
+    shutil.copyfile(social_fixture, imports / "archive.sqlite3")
+    before = sha(imports / "archive.sqlite3")
+    os.chmod(imports, 0o555)
+    try:
+        report = imported(database, imports / "archive.sqlite3", tmp_path)
+    finally:
+        os.chmod(imports, 0o755)
+    assert report["status"] == "verified" and sha(imports / "archive.sqlite3") == before
+    assert sorted(path.name for path in imports.iterdir()) == ["archive.sqlite3"]
+
+
+def test_dry_run_refuses_a_shared_target_without_writing(database, social_fixture, tmp_path):
+    from riftlab.server.importer import dry_run
+    imported(database, copy_fixture(social_fixture, tmp_path, "mine"), tmp_path)
+    other = tmp_path / "other.sqlite3"
+    build(other, matches=12, seed=99)
+    with database.read() as connection:
+        before = connection.execute(select(func.count()).select_from(schema.import_batches)).scalar()
+        raw_before = connection.execute(select(func.count()).select_from(schema.raw_responses)).scalar()
+    report = dry_run(other, database, tmp_path / "dry", settings=settings_for(other), require_regression_pass=False)
+    assert report["status"] == "discrepancies" and "isolated target" in report["discrepancies"][0]
+    with database.read() as connection:
+        assert connection.execute(select(func.count()).select_from(schema.import_batches)).scalar() == before
+        assert connection.execute(select(func.count()).select_from(schema.raw_responses)).scalar() == raw_before
+
+
+def test_cli_dry_run_uses_a_temporary_database(tmp_path, monkeypatch, capsys):
+    from riftlab.server import cli
+    live = tmp_path / "live.sqlite3"
+    url = f"sqlite:///{live.as_posix()}"
+    monkeypatch.setenv("RIFTLAB_DATABASE_URL", url)
+    db = Database(url)
+    migrate.upgrade(db)
+    db.dispose()
+    archive = tmp_path / "a.sqlite3"
+    build(archive, matches=8)
+    from riftlab.server.fixtures import OWNER_RIOT_ID
+    code = cli.main(["import-dry-run", str(archive), "--workdir", str(tmp_path / "w"), "--riot-id", OWNER_RIOT_ID,
+                     "--fixture"])
+    assert code == 0
+    db = Database(url)
+    with db.read() as connection:
+        assert connection.execute(select(func.count()).select_from(schema.matches)).scalar() == 0
+    db.dispose()
+    assert not list((tmp_path / "w").glob("riftlab_dryrun-*.sqlite3"))
+
+
+def copy_fixture(fixture, tmp_path, name):
+    target = tmp_path / f"{name}.sqlite3"
+    shutil.copyfile(fixture, target)
+    return target
+
+
+def test_backup_with_a_missing_key_writes_nothing_and_is_not_retried(database, tmp_path):
+    root = tmp_path / "backups"
+    with pytest.raises(backups.BackupError):
+        backups.create("postgresql://unused/none", root, "staging", tmp_path / "absent.asc", workdir=tmp_path)
+    assert not root.exists() or not list(root.iterdir())
+    worker = _worker(database, tmp_path, backup_dir=root, backup_public_key=tmp_path / "absent.asc")
+    job = _job(database, worker, "backup", {})
+    assert job["state"] == "failed" and job["attempts"] == 1 and "public key" in job["error"]
+    assert not root.exists() or not list(root.iterdir())
+
+
+def test_staging_acceptance_with_the_operator_public_key_only(pg_tools, offserver_key, pg_database, tmp_path):
+    """Staging never holds a private key: the run encrypts to the operator key, verifies ciphertext and leaves the
+    real backup directory as it was; decryption is the off-server drill."""
+    from riftlab.server import acceptance
+    home, public = offserver_key
+    url = pg_database.engine.url.render_as_string(hide_password=False)
+    root = tmp_path / "backups"
+    (root / "staging-20261201T000000Z").mkdir(parents=True)  # stands in for a real recovery point
+    cfg = ServerConfig(role="cli", database_url=url, secrets_dir=Path(tempfile.mkdtemp()), data_dir=tmp_path,
+                       environment="staging", backup_dir=root, backup_public_key=public)
+    result = acceptance.run_isolated(cfg, tmp_path / "work", matches=20)
+    names = [check["name"] for check in result["checks"]]
+    assert [name for name in names if not next(c for c in result["checks"] if c["name"] == name)["ok"]] == []
+    assert "recovery point encrypted to the configured public key" in names
+    assert not any("decrypted restore" in name for name in names)
+    assert sorted(path.name for path in root.iterdir()) == ["staging-20261201T000000Z"]
+    missing = ServerConfig(role="cli", database_url=url, secrets_dir=Path(tempfile.mkdtemp()), data_dir=tmp_path,
+                           environment="staging", backup_dir=root, backup_public_key=tmp_path / "absent.asc")
+    result = acceptance.run_isolated(missing, tmp_path / "work2", matches=12)
+    assert [c["name"] for c in result["checks"] if not c["ok"]] == ["operator backup public key configured"]

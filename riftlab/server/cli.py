@@ -24,7 +24,7 @@ def main(argv=None):
     worker_check.add_argument("--max-age", type=float, default=None)
     ping = commands.add_parser("ping-worker", help="Queue a ping job and wait for the worker to answer")
     ping.add_argument("--timeout", type=float, default=60)
-    dry = commands.add_parser("import-dry-run", help="Verified import of a desktop SQLite archive into this database")
+    dry = commands.add_parser("import-dry-run", help="Verified rehearsal import of a desktop SQLite archive into a temporary database")
     dry.add_argument("source", type=Path)
     dry.add_argument("--workdir", type=Path, required=True)
     dry.add_argument("--report", type=Path)
@@ -66,6 +66,8 @@ def main(argv=None):
     acc.add_argument("--workdir", type=Path, required=True)
     acc.add_argument("--matches", type=int, default=120)
     acc.add_argument("--report", type=Path)
+    acc.add_argument("--ephemeral-key", action="store_true",
+                     help="Development only: make a throwaway key pair and also decrypt and restore here")
     commands.add_parser("secrets-check", help="Report which secret files are present (never their values)")
     fixture = commands.add_parser("fixture", help="Create a synthetic archive (fake identities, no network)")
     fixture.add_argument("path", type=Path)
@@ -186,8 +188,12 @@ def main(argv=None):
             from riftlab.server.importer import dry_run
             from riftlab.config import Settings
             settings = Settings(riot_id=args.riot_id) if args.riot_id else None
-            report = dry_run(args.source, database, args.workdir, settings=settings, require_regression_pass=not args.fixture,
-                             progress=lambda message: event(log, message))
+            from riftlab.server.backup import temporary_database
+            # A rehearsal never writes the configured database: it loads into a new temporary one, dropped afterwards.
+            with temporary_database(config.database_url, args.workdir, "riftlab_dryrun") as (target, name):
+                report = dry_run(args.source, target, args.workdir, settings=settings,
+                                 require_regression_pass=not args.fixture, progress=lambda message: event(log, message))
+            report["target_database"] = f"temporary {name} (dropped)"
             text = json.dumps(report, indent=2, default=str)
             if args.report:
                 args.report.write_text(text, encoding="utf-8")
@@ -259,7 +265,10 @@ def main(argv=None):
                 print(json.dumps({"error": "m2-acceptance writes synthetic data; staging or development only"}))
                 return 78
             from riftlab.server import acceptance
-            result = acceptance.run_isolated(config, args.workdir, matches=args.matches,
+            if args.ephemeral_key and config.environment != "development":
+                print(json.dumps({"error": "--ephemeral-key is for development; staging uses the operator public key"}))
+                return 78
+            result = acceptance.run_isolated(config, args.workdir, matches=args.matches, ephemeral_key=args.ephemeral_key,
                                              log=lambda message: event(log, message))
             text = json.dumps(result, indent=2, default=str)
             if args.report:

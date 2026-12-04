@@ -1,6 +1,6 @@
 # M2 operations: central archive, server analytics, privacy boundaries and backups
 
-Server version 0.6.0.dev1, schema `s0002_central_archive`. Everything here was developed and tested against synthetic
+Server version 0.6.0.dev2, schema `s0002_central_archive`. Everything here was developed and tested against synthetic
 fixtures and an isolated copy of the desktop archive; the original archive was opened read-only and never modified.
 Authentication is M3: **no endpoint in this version serves archive, analytics or social data**. The API still exposes
 only `/v1/health` and `/v1/ready`.
@@ -207,9 +207,46 @@ Configuration: `RIFTLAB_BACKUP_DIR`, `RIFTLAB_BACKUP_PUBLIC_KEY` (public key fil
 
 * worker `archive_import` job (synthetic 300-match archive from `staging-imports/`, read-only mount), path-escape
   refusal, `derive_analytics` and `analytics_warm` jobs;
-* worker `backup` job with a public key only (an operator key in `staging-config/backup-public-key.asc`, or a
-  discarded ephemeral key), ciphertext verification, storage contents and credential scans;
+* worker `backup` job encrypted to the operator's staging **public** key in `staging-config/backup-public-key.asc`
+  (required; the homelab never generates or holds a private key), ciphertext verification, no leftover `.partial-`
+  directories, storage contents and credential scans;
 * `riftlab-server m2-acceptance` in the tools container, in a **temporary database** that is dropped afterwards:
   social fixture import and repeat import, regression from PostgreSQL, Duo Lab regeneration, 21-surface parity,
-  incremental derivation, cache hit/invalidation, private-note absence, and backup create → verify → decrypt and
-  restore into a new database → tamper detection → retention, with an ephemeral key pair that exists only in tmpfs.
+  incremental derivation, cache hit/invalidation, private-note absence, and backup create → recipient fingerprint →
+  ciphertext verify → tamper detection → retention, encrypted to the operator public key. Its recovery points describe
+  the temporary database, so they live in `<backup dir>/acceptance/` and are removed afterwards. Decryption and the
+  isolated restore are the **off-server recovery drill** (section 7); `--ephemeral-key` (development only) also
+  decrypts and restores locally with a throwaway key pair.
+* `import-dry-run` (the M1 rehearsal) loads into a new temporary database and drops it; it refuses a target that
+  already holds other matches before writing anything. Central imports read archives from read-only directories by
+  copying a WAL archive privately when SQLite cannot open it in place; the source is never written.
+
+## 7. Backup keys and the off-server recovery drill
+
+### Keys
+
+| Key | Purpose | Fingerprint | Expires | Private half |
+| --- | --- | --- | --- | --- |
+| Draftweaver **staging** backup key (TEST ONLY) | Staging recovery points and the M2 recovery drill | primary `EC82 EBA3 A413 6CF0 A631  A24E 7303 2EFE AEB7 5CD9`, encryption subkey `5E58 6057 5AC4 B0C4 D8E1  7BFE FBFA 2AC3 4F8E 3FA2` (ed25519 / cv25519) | **2027-12-04** | Operator workstation (ThePC) only, in a dedicated GnuPG home outside the repository with a user-only ACL |
+| Production backup key | Production recovery points | not generated yet | — | Off-server; generated only when production is planned, never reused from staging |
+
+* Generated 2026-12-04 on ThePC. Only the exported public key (`backup-public-key.asc`, SHA-256
+  `ac11f941f795f5ec1ec3f1b6c97ebfe12e1af619589a657f7fb0d15439340558`) went to the homelab
+  (`deploy/staging/staging-config/`); its fingerprint was checked there with `gpg --show-keys`.
+* The staging key never encrypts production data, and the production key will be a separate key pair. Before
+  2027-12-04, either extend the staging key's expiry on ThePC (`gpg --quick-set-expire`) and re-export the public key,
+  or generate a new staging key; recovery points encrypted to an expired key stay decryptable with its private half.
+* The package builder refuses PGP private key blocks, and `.gpg`/`.asc` files are not in the package allowlist.
+
+### Drill (per recovery point)
+
+1. On the homelab: create a staging recovery point (worker `backup` job or `riftlab-server backup create` in the
+   tools container) and record the staging database fingerprint (counts, raw digest, revision, per-table row hashes,
+   analytics digests per account).
+2. Copy the whole recovery-point directory to the operator workstation (ciphertext only).
+3. On the workstation: `backup verify` (checksums, COMPLETE marker, recipient), then `backup restore` with the
+   staging GnuPG home into a **new** database on a scratch PostgreSQL 16 server.
+4. Compare the restored fingerprint with the staging one: identical counts, raw digest and revision, per-table
+   hashes, full raw-payload re-hash with zero mismatches, identical analytics digests.
+5. Re-fingerprint staging: it must be unchanged by the backup. Drop the restored database and delete the local
+   plaintext; keep the ciphertext only as long as needed.

@@ -3,8 +3,13 @@
 ``run`` builds a synthetic social archive (Duo Lab, Team Lab, rank observations, scans and a private desktop note),
 imports it twice into the configured database, compares every analytics surface between the desktop SQLite code path
 and the server PostgreSQL code path, exercises derived caches, checks privacy boundaries and, when ``gpg`` and the
-PostgreSQL client are present, creates, verifies, restores (into a new database) and tamper-tests an encrypted
-recovery point with an **ephemeral** key pair that lives only in the private working directory.
+PostgreSQL client are present, creates, verifies and tamper-tests an encrypted recovery point.
+
+Staging encrypts to the **operator's public key** (``RIFTLAB_BACKUP_PUBLIC_KEY``); the homelab never holds or
+generates a private key, so decryption and the isolated restore are the off-server recovery drill. Only development
+runs (``ephemeral_key=True``) make a throwaway key pair in a private directory and also decrypt and restore here.
+Acceptance recovery points describe a temporary database, so they go to ``<backup dir>/acceptance/`` under the
+environment name ``<environment>-acceptance`` and are removed after the run; real recovery points are never touched.
 
 No production data, real identities or credentials are involved; nothing contacts Riot.
 """
@@ -106,7 +111,7 @@ def _ephemeral_key(home: Path):
 
 
 def run(database, database_url, workdir: Path, *, matches=120, backup_root: Path | None = None, environment="staging",
-        log=lambda message: None):
+        public_key: Path | None = None, ephemeral_key=False, log=lambda message: None):
     """Run every M2 acceptance check. Returns ``{"checks": [{"name", "ok", "detail"}], "timings": {...}}``."""
     from riftlab.server import backup as backups
     from riftlab.server.analytics_service import ServerDerivedCache, cached, invalidate
@@ -183,6 +188,9 @@ def run(database, database_url, workdir: Path, *, matches=120, backup_root: Path
 
     if backup_root is None:
         check("backup create/verify/restore", False, "no backup directory configured")
+    elif not ephemeral_key and (public_key is None or not Path(public_key).is_file()):
+        check("operator backup public key configured", False,
+              f"{public_key or 'RIFTLAB_BACKUP_PUBLIC_KEY unset'} missing; the server never generates private keys")
     else:
         try:
             backups._tool("gpg"), backups._tool("pg_dump"), backups._tool("pg_restore")
@@ -190,79 +198,77 @@ def run(database, database_url, workdir: Path, *, matches=120, backup_root: Path
             check("backup tools present (gpg, pg_dump 16, pg_restore 16)", False, str(error))
         else:
             check("backup tools present (gpg, pg_dump 16, pg_restore 16)", True)
-            home = Path(tempfile.mkdtemp(prefix="rlg-"))  # private 0700, short path (gpg-agent socket limits)
-            try:
-                public = _ephemeral_key(home)
-                with database.read() as connection:
-                    live = backups.facts(connection)
-                started = time.monotonic()
-                manifest = backups.create(database_url, backup_root, environment, public, workdir=workdir,
-                                          config={"RIFTLAB_ENVIRONMENT": environment})
-                timings["backup_create_s"] = round(time.monotonic() - started, 1)
-                point = Path(backup_root) / manifest["name"]
-                check("encrypted recovery point created with restore check",
-                      manifest.get("restore_check", {}).get("identical"),
-                      f"{manifest['name']}, {manifest['dump_bytes']} bytes, {timings['backup_create_s']} s")
-                check("ciphertext integrity verified without the private key", backups.verify(point)["ok"])
-                started = time.monotonic()
-                restored = backups.restore(point, database_url, gnupg_home=home, workdir=workdir)
-                timings["backup_restore_s"] = round(time.monotonic() - started, 1)
-                mismatches = backups.raw_payload_check(database_url, restored["restored_database"])
-                backups.drop_database(database_url, restored["restored_database"])
-                check("decrypted restore into a new isolated database matches the manifest",
-                      restored["identical_to_manifest"] and not mismatches,
-                      f"{restored['restored_database']} (dropped), {timings['backup_restore_s']} s")
-                with database.read() as connection:
-                    check("live database untouched by backup and restore", backups.facts(connection) == live)
-                tampered = workdir / f"tampered-{manifest['name']}"
-                shutil.copytree(point, tampered)
-                data = (tampered / "db.dump.gpg").read_bytes()
-                (tampered / "db.dump.gpg").write_bytes(data[:-16] + bytes(16))
-                check("tampered recovery point is detected", not backups.verify(tampered)["ok"])
-                shutil.rmtree(tampered, ignore_errors=True)
-                pruned = backups.prune(backup_root, environment)
-                check("retention keeps the newest verified point", manifest["name"] in pruned["kept"],
-                      f"kept {len(pruned['kept'])}, pruned {len(pruned['pruned'])}")
-            except Exception as error:  # report, never crash the acceptance run
-                check("backup create/verify/restore", False, f"{type(error).__name__}: {str(error)[:300]}")
-            finally:
-                if shutil.which("gpgconf"):
-                    subprocess.run(["gpgconf", "--homedir", backups._gpg_arg(home), "--kill", "gpg-agent"],
-                                   capture_output=True)
-                shutil.rmtree(home, ignore_errors=True)  # the ephemeral private key never outlives the run
-                (home.parent / "ephemeral-public.asc").unlink(missing_ok=True)
+            _backup_checks(database, database_url, workdir, Path(backup_root) / "acceptance",
+                           f"{environment}-acceptance", public_key, ephemeral_key, check, timings)
     source.unlink(missing_ok=True)
     return {"checks": checks, "timings": timings, "fixture": summary["counts"],
             "ok": all(entry["ok"] for entry in checks)}
 
 
-def run_isolated(config, workdir: Path, *, matches=120, log=lambda message: None):
+def _backup_checks(database, database_url, workdir, root, environment, public_key, ephemeral_key, check, timings):
+    from riftlab.server import backup as backups
+    home = Path(tempfile.mkdtemp(prefix="rlg-")) if ephemeral_key else None  # 0700, short path (gpg-agent socket)
+    try:
+        public = _ephemeral_key(home) if ephemeral_key else Path(public_key)
+        keyring = Path(tempfile.mkdtemp(prefix="rlk-", dir=workdir))
+        try:
+            expected, _ = backups.key_fingerprint(public, keyring)
+        finally:
+            shutil.rmtree(keyring, ignore_errors=True)
+        with database.read() as connection:
+            live = backups.facts(connection)
+        started = time.monotonic()
+        manifest = backups.create(database_url, root, environment, public, workdir=workdir,
+                                  config={"RIFTLAB_ENVIRONMENT": environment})
+        timings["backup_create_s"] = round(time.monotonic() - started, 1)
+        point = root / manifest["name"]
+        check("encrypted recovery point created with restore check", manifest.get("restore_check", {}).get("identical"),
+              f"{manifest['name']}, {manifest['dump_bytes']} bytes, {timings['backup_create_s']} s")
+        check("recovery point encrypted to the configured public key",
+              manifest["encryption"]["recipient_fingerprint"] == expected,
+              f"{'ephemeral development key' if ephemeral_key else 'operator key'} {expected}")
+        check("ciphertext integrity verified without the private key", backups.verify(point)["ok"])
+        if ephemeral_key:
+            started = time.monotonic()
+            restored = backups.restore(point, database_url, gnupg_home=home, workdir=workdir)
+            timings["backup_restore_s"] = round(time.monotonic() - started, 1)
+            mismatches = backups.raw_payload_check(database_url, restored["restored_database"])
+            backups.drop_database(database_url, restored["restored_database"])
+            check("decrypted restore into a new isolated database matches the manifest",
+                  restored["identical_to_manifest"] and not mismatches,
+                  f"{restored['restored_database']} (dropped), {timings['backup_restore_s']} s")
+        with database.read() as connection:
+            check("live database untouched by backup" + (" and restore" if ephemeral_key else ""),
+                  backups.facts(connection) == live)
+        tampered = workdir / f"tampered-{manifest['name']}"
+        shutil.copytree(point, tampered)
+        data = (tampered / "db.dump.gpg").read_bytes()
+        (tampered / "db.dump.gpg").write_bytes(data[:-16] + bytes(16))
+        check("tampered recovery point is detected", not backups.verify(tampered)["ok"])
+        shutil.rmtree(tampered, ignore_errors=True)
+        pruned = backups.prune(root, environment)
+        check("retention keeps the newest verified point", manifest["name"] in pruned["kept"],
+              f"kept {len(pruned['kept'])}, pruned {len(pruned['pruned'])}")
+    except Exception as error:  # report, never crash the acceptance run
+        check("backup create/verify/restore", False, f"{type(error).__name__}: {str(error)[:300]}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)  # recovery points of a temporary database are not kept
+        if home is not None:
+            if shutil.which("gpgconf"):
+                subprocess.run(["gpgconf", "--homedir", backups._gpg_arg(home), "--kill", "gpg-agent"],
+                               capture_output=True)
+            shutil.rmtree(home, ignore_errors=True)  # the ephemeral private key never outlives the run
+            (home.parent / "ephemeral-public.asc").unlink(missing_ok=True)
+
+
+def run_isolated(config, workdir: Path, *, matches=120, ephemeral_key=False, log=lambda message: None):
     """``run`` against a new temporary database on the configured server, dropped afterwards. The configured (live)
     database is never written: parity needs an owner whose data comes from this fixture alone."""
-    from sqlalchemy.engine import make_url
     from riftlab.server import backup as backups
-    from riftlab.server.db import Database, migrate
-    url = make_url(config.database_url)
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    if url.get_backend_name() == "sqlite":
-        target = url.set(database=str(workdir / f"acceptance-{time.time_ns()}.sqlite3")).render_as_string(
-            hide_password=False)
-        name = None
-    else:
-        name = backups._isolated_name("riftlab_acceptance")
-        backups._create_database(config.database_url, name)
-        target = backups._admin_url(config.database_url, name)
-    database = Database(target)
-    try:
-        migrate.upgrade(database)
-        result = run(database, target, workdir, matches=matches, backup_root=config.backup_dir,
-                     environment=config.environment, log=log)
-        result["database"] = f"temporary {name or 'sqlite file'} (dropped)"
+    with backups.temporary_database(config.database_url, workdir, "riftlab_acceptance") as (database, name):
+        target = database.engine.url.render_as_string(hide_password=False)
+        result = run(database, target, Path(workdir), matches=matches, backup_root=config.backup_dir,
+                     environment=config.environment, public_key=config.backup_public_key,
+                     ephemeral_key=ephemeral_key, log=log)
+        result["database"] = f"temporary {name} (dropped)"
         return result
-    finally:
-        database.dispose()
-        if name:
-            backups.drop_database(config.database_url, name)
-        elif make_url(target).database:
-            Path(make_url(target).database).unlink(missing_ok=True)

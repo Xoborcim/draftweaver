@@ -31,6 +31,7 @@ What this module guarantees and what it does not:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -213,6 +214,8 @@ def create(database_url, root: Path, env: str, public_key: Path, *, workdir: Pat
     name = f"{env}-{now.strftime('%Y%m%dT%H%M%SZ')}"
     root = Path(root)
     final = root / name
+    if public_key is None or not Path(public_key).is_file():
+        raise BackupError(f"Backup public key {public_key} is not a readable file; nothing was written.")
     if final.exists():
         raise BackupError(f"Recovery point {name} already exists.")
     root.mkdir(parents=True, exist_ok=True)
@@ -283,6 +286,34 @@ def _admin_url(database_url, database_name):
 
 def _isolated_name(prefix="riftlab_restore"):
     return f"{prefix}_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{os.urandom(3).hex()}"
+
+
+@contextmanager
+def temporary_database(database_url, workdir: Path, prefix: str):
+    """Yield the URL of a new, migrated, empty database on the configured server (a SQLite file in ``workdir`` for a
+    SQLite configuration). It is dropped afterwards; the configured database is never written."""
+    from riftlab.server.db import Database, migrate
+    url = make_url(database_url)
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    name = None
+    if url.get_backend_name() == "sqlite":
+        target = url.set(database=str(workdir / f"{prefix}-{os.urandom(4).hex()}.sqlite3")).render_as_string(
+            hide_password=False)
+    else:
+        name = _isolated_name(prefix)
+        _create_database(database_url, name)
+        target = _admin_url(database_url, name)
+    database = Database(target)
+    try:
+        migrate.upgrade(database)
+        yield database, (name or "sqlite file")
+    finally:
+        database.dispose()
+        if name:
+            drop_database(database_url, name)
+        elif make_url(target).database:
+            Path(make_url(target).database).unlink(missing_ok=True)
 
 
 def _create_database(database_url, name):

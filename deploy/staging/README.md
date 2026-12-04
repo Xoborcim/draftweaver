@@ -1,4 +1,4 @@
-# Draftweaver/RiftLab staging deployment (homelab) — 0.6.0.dev1 (M2)
+# Draftweaver/RiftLab staging deployment (homelab) — 0.6.0.dev2 (M2)
 
 Target: Dell Precision M4600, Debian 13, i7-2620M (2 cores / 4 threads), 7.6 GiB RAM, Docker 26.1.5, Compose 2.26.1.
 Staging lives in `/srv/services/draftweaver/staging` and listens on `127.0.0.1:8773` only.
@@ -10,9 +10,42 @@ production environment, and no production backup is scheduled.
 ## Status
 
 * M1 (0.5.0.dev3, tag `v0.5.0-m1`) passed on the homelab: 37/37 smoke checks, host preflight 16/16, container 22/22.
-* **0.6.0.dev1 (M2) is ready for its homelab acceptance run.** M3 (authentication) starts only after it passes.
+* 0.6.0.dev1 (M2) homelab run 2026-12-04: 47 passed, 3 failed (see below); fixed in 0.6.0.dev2.
+* **0.6.0.dev2 (M2) is ready for its homelab acceptance run.** M3 (authentication) starts only after it passes, together
+  with the off-server recovery drill.
 
-## What is new in 0.6.0.dev1 (M2)
+## Fixed in 0.6.0.dev2 (same schema `s0002`, no migration)
+
+* `import-dry-run` crashed (`KeyError`) on a staging database that already held other synthetic matches. The rehearsal
+  now loads into a temporary database that is dropped afterwards, and refuses a shared target before writing.
+* The worker `archive_import` job failed with `OperationalError` because SQLite cannot open a WAL archive inside the
+  read-only `/imports` mount. The import now copies such an archive privately into `/work` first; the source is
+  never written.
+* A backup job without the public key left `.partial-*` directories and was retried three times. The key is now
+  checked before anything is written and the job is rejected once.
+* No key pair is generated on the homelab any more: the worker backup job and `m2-acceptance` encrypt to the
+  operator's staging public key (`staging-config/backup-public-key.asc`, required). Decryption and isolated restore
+  are the off-server recovery drill.
+
+Upgrade from 0.6.0.dev1 (keeps the identity, fake secrets, database, backups, imports, config and reports):
+
+```sh
+cd /srv/services/draftweaver
+sha256sum -c draftweaver-staging-0.6.0.dev2-*.tar.gz.sha256          # must print: OK
+mkdir staging-dev2 && tar -xzf draftweaver-staging-0.6.0.dev2-*.tar.gz -C staging-dev2 --strip-components=1
+(cd staging-dev2 && sha256sum -c SHA256SUMS --quiet && echo "contents verified")
+cd staging/deploy/staging
+docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env --profile tools down --remove-orphans
+find staging-backups -maxdepth 1 -type d -name '.partial-*' -empty -print -delete   # empty leftovers of the dev1 bug
+cd /srv/services/draftweaver && mv staging staging-dev1 && mv staging-dev2 staging
+for item in staging.ids.env staging-secrets staging-backups staging-imports staging-config reports; do
+  [ -e staging-dev1/deploy/staging/$item ] && cp -a staging-dev1/deploy/staging/$item staging/deploy/staging/
+done
+cd staging/deploy/staging && ./ensure-staging-dirs.sh && ./preflight.sh --host-only
+./smoke-test.sh 2>&1 | tee reports/last-run.txt
+```
+
+## What is new in 0.6.0 (M2)
 
 * Schema `s0002_central_archive` (applied automatically by the `migrate` container; additive, existing rows kept):
   central archive, Duo Lab and Team Lab tables, import progress, derived analytics caches.
@@ -31,9 +64,9 @@ production environment, and no production backup is scheduled.
   privacy, backup → verify → decrypt and restore into a new database → tamper detection → retention) in a temporary
   database that is dropped afterwards.
 
-Optional: put your own staging **public** key in `staging-config/backup-public-key.asc` to have the worker's backup
-job encrypt to it (you can then test decryption off-server). Without it, the smoke test uses a throwaway key whose
-private half is discarded immediately. To write recovery points to the exFAT backup disk instead of
+Required: the operator's dedicated staging **public** key in `staging-config/backup-public-key.asc` (mode 0600 or
+0644, owned by UID 1000). The worker's backup job and `m2-acceptance` encrypt to it; the private half stays off the
+homelab and is used only for the off-server recovery drill. Nothing on the homelab generates key pairs. To write recovery points to the exFAT backup disk instead of
 `staging-backups/`, set `STAGING_BACKUP_DIR=/srv/storage/homelab_backups/draftweaver/staging` in `staging.env`; the
 filesystem must be mounted writable for UID/GID 1000 (e.g. `uid=1000,gid=1000,umask=077`).
 
@@ -59,7 +92,7 @@ cd /srv/services/draftweaver
 mv staging staging-dev3                                   # keep dev3; its identity and fake secrets are reused
 ```
 
-Verify and unpack 0.6.0.dev1 (section 2), then carry the dev3 identity and fake secrets over:
+Verify and unpack 0.6.0.dev2 (section 2), then carry the dev3 identity and fake secrets over:
 
 ```sh
 cp -p staging-dev3/deploy/staging/staging.ids.env staging/deploy/staging/
@@ -73,12 +106,12 @@ Fresh install instead: sections 2–4. Rollback to dev3: section 7.
 
 ## 2. Copy and verify the package
 
-Copy `draftweaver-staging-0.6.0.dev1-<commit>.tar.gz` and its `.sha256` to `/srv/services/draftweaver/`, then:
+Copy `draftweaver-staging-0.6.0.dev2-<commit>.tar.gz` and its `.sha256` to `/srv/services/draftweaver/`, then:
 
 ```sh
 cd /srv/services/draftweaver
-sha256sum -c draftweaver-staging-0.6.0.dev1-*.tar.gz.sha256          # must print: OK
-mkdir staging && tar -xzf draftweaver-staging-0.6.0.dev1-*.tar.gz -C staging --strip-components=1
+sha256sum -c draftweaver-staging-0.6.0.dev2-*.tar.gz.sha256          # must print: OK
+mkdir staging && tar -xzf draftweaver-staging-0.6.0.dev2-*.tar.gz -C staging --strip-components=1
 cd staging && sha256sum -c SHA256SUMS --quiet && echo "contents verified"
 ```
 ```
@@ -153,7 +186,8 @@ PASS  worker archive_import job verified (… s)
 PASS  import job refuses paths outside /imports
 PASS  worker derive_analytics job (… s, … matches derived)
 PASS  worker analytics_warm job (… s)
-PASS  worker backup job: encrypted recovery point staging-…Z (… s, ciphertext verified, ephemeral key)
+PASS  worker backup job: encrypted recovery point staging-…Z (… s, ciphertext verified)
+PASS  no partial recovery points left in backup storage
 PASS  backup storage holds only ciphertext, manifests, checksums and markers
 PASS  no credentials in backup storage
 PASS  m2: central import of 120-match social fixture verified (…)
@@ -168,9 +202,9 @@ PASS  m2: private desktop notes absent from the server database
 PASS  m2: teammate preferences carry no notes column
 PASS  m2: backup tools present (gpg, pg_dump 16, pg_restore 16)
 PASS  m2: encrypted recovery point created with restore check (…)
+PASS  m2: recovery point encrypted to the configured public key (operator key <fingerprint>)
 PASS  m2: ciphertext integrity verified without the private key
-PASS  m2: decrypted restore into a new isolated database matches the manifest (riftlab_restore_… (dropped), … s)
-PASS  m2: live database untouched by backup and restore
+PASS  m2: live database untouched by backup
 PASS  m2: tampered recovery point is detected
 PASS  m2: retention keeps the newest verified point (…)
 m2 timings: {...}
@@ -224,7 +258,7 @@ docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.
 | Build: SSL or connection errors during pip install | Retried automatically (8 retries per download, 3 install attempts). Persistent failures: check DNS/time sync (`timedatectl`) and rerun; TLS verification is never disabled. |
 | `stack ready` fails | `docker compose … ps -a`, `logs migrate api worker`. A container exiting with code 78 printed preflight problems in its log. |
 | Worker `OOMKilled` | Raise `STAGING_WORKER_MEM` in `staging.env` and rerun. |
-| `backup` job: `RIFTLAB_BACKUP_PUBLIC_KEY` file missing | Expected without `staging-config/backup-public-key.asc`; the smoke test supplies a throwaway key. |
+| `backup` job: `Backup public key … is missing` | Install the operator's staging public key in `staging-config/backup-public-key.asc`. The job is rejected without retries and writes nothing. |
 | Backup: `pg_dump not found` or version mismatch | Rebuild the image (`./smoke-test.sh`); it installs `postgresql-client-16`. |
 | `/backups` not writable on the exFAT disk | Mount options must map files to UID/GID 1000 (`uid=1000,gid=1000,umask=077`). |
 | Backup: `The key file contains private key material` | Only a public key belongs on the homelab: `gpg --armor --export <fingerprint>`. |
@@ -243,5 +277,5 @@ Everything is scoped to `draftweaver-staging`; nothing touches the other contain
 
 Rollback to dev3: `s0002` is forward-only and dev3 does not know it, so the dev3 stack cannot start on the upgraded
 database. Staging holds synthetic data only, so roll back with a fresh database: `./cleanup.sh --purge` in the
-0.6.0.dev1 folder, then `./smoke-test.sh` in `staging-dev3/deploy/staging` (dev3 image tag `0.5.0-dev3`). Encrypted
+0.6.0 folder, then `./smoke-test.sh` in `staging-dev3/deploy/staging` (dev3 image tag `0.5.0-dev3`). Encrypted
 recovery points in `staging-backups/` are kept by `cleanup.sh` either way.

@@ -91,6 +91,8 @@ def backup(worker, job):
     config, payload = worker.config, job["payload"] or {}
     if config.backup_dir is None or config.backup_public_key is None:
         raise JobRejected("Backups need RIFTLAB_BACKUP_DIR and RIFTLAB_BACKUP_PUBLIC_KEY.")
+    if not config.backup_public_key.is_file():  # a configuration problem: retrying cannot fix it
+        raise JobRejected(f"Backup public key {config.backup_public_key} is missing; provide the operator public key.")
     manifest = backups.create(config.database_url, config.backup_dir, config.environment, config.backup_public_key,
                               workdir=_workdir(config, "backup"), restore_check=payload.get("restore_check", True))
     pruned = backups.prune(config.backup_dir, config.environment) if payload.get("prune", True) else None

@@ -22,7 +22,9 @@ from contextlib import closing
 import gzip
 import hashlib
 from pathlib import Path
+import shutil
 import sqlite3
+import tempfile
 import time
 
 from sqlalchemy import func, insert, select, update
@@ -52,10 +54,33 @@ def file_sha256(path: Path):
     return digest.hexdigest()
 
 
-def snapshot(source: Path, destination: Path):
-    uri = source.resolve().as_uri() + "?mode=ro"
+def _backup(uri: str, destination: Path):
     with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(destination)) as dst:
         src.backup(dst)
+
+
+def snapshot(source: Path, destination: Path):
+    """Consistent copy of ``source`` in ``destination``; the source is only ever read.
+
+    A WAL-mode archive in a read-only directory (the worker's ``/imports`` mount) cannot be opened even with
+    ``mode=ro``, because SQLite must create its ``-shm`` index beside it. Then the archive file and its ``-wal`` are
+    copied byte for byte into a private directory next to ``destination`` and the snapshot is taken from that copy."""
+    source = Path(source).resolve()
+    try:
+        _backup(source.as_uri() + "?mode=ro", destination)
+        return destination
+    except sqlite3.OperationalError:
+        destination.unlink(missing_ok=True)
+    private = Path(tempfile.mkdtemp(prefix="riftlab-source-", dir=destination.parent))
+    try:
+        copy = private / "source.sqlite3"
+        shutil.copyfile(source, copy)
+        wal = source.with_name(source.name + "-wal")
+        if wal.exists():
+            shutil.copyfile(wal, private / "source.sqlite3-wal")
+        _backup(copy.as_uri(), destination)
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
     return destination
 
 
@@ -137,6 +162,17 @@ def dry_run(source: Path, database, workdir: Path, *, settings: Settings | None 
         return finish(report, started)
 
     # 4. load ----------------------------------------------------------------------------------------------------
+    # The rehearsal compares whole tables, so the target must hold nothing but this source (re-runs are fine). A
+    # shared database is refused before anything is written; the CLI creates a temporary database for this.
+    source_matches = {row[tables["matches"][0].index("match_id")] for row in tables["matches"][1]}
+    with database.read() as connection:
+        foreign = [match_id for match_id in connection.execute(select(schema.matches.c.match_id)).scalars()
+                   if match_id not in source_matches]
+    if foreign:
+        fail(f"The target already holds {len(foreign)} matches that are not in this source; a dry run needs an "
+             "isolated target (use 'riftlab-server import-dry-run', which creates a temporary database, or the "
+             "central 'import').")
+        return finish(report, started)
     progress("Loading into the isolated target database.")
     with database.transaction() as connection:
         batch_id = connection.execute(insert(schema.import_batches).values(
@@ -176,7 +212,7 @@ def dry_run(source: Path, database, workdir: Path, *, settings: Settings | None 
         body = bytes(row[raw_target_cols.index("body_gzip")])
         if hashlib.sha256(gzip.decompress(body)).hexdigest() != row[raw_target_cols.index("sha256")]:
             bad_hashes += 1
-        if body != raw_by_key[(row[0], row[1], row[2])]:
+        if body != raw_by_key.get((row[0], row[1], row[2])):
             bad_hashes += 1
     report["stages"]["verify"]["raw_checksum_failures"] = bad_hashes
     if bad_hashes:
