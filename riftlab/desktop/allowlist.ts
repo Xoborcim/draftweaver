@@ -1,7 +1,7 @@
 /** What the renderer may ask the main process for. Everything else is refused before any request is made. */
 
 /** Renderer data contract (served locally or by the active provider). */
-export const LOCAL_PATH = /^\/(?:health|settings|coverage|analytics|history|duo|team|sync|training|exports|matches|champions|players|search|activity|records|insights|sessions|workspace|assets|derived|live)(?:[/?].*)?$/;
+export const LOCAL_PATH = /^\/(?:health|settings|coverage|analytics|history|duo|team|sync|training|exports|matches|champions|players|search|activity|records|insights|roles|sessions|workspace|assets|derived|live)(?:[/?].*)?$/;
 
 export function dataRequestAllowed(method: unknown, path: unknown): path is string {
   return (method === "GET" || method === "POST") && typeof path === "string" && path.length <= 2000

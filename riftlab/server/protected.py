@@ -394,6 +394,12 @@ class DesktopViews:
         data = insights.insights(summaries, role=checked.get("role"), queue=checked.get("queue"))
         return self.p._envelope(grant, _strip_identifiers(data), params=checked, derived=derived)
 
+    def roles(self, access, group_ref, account_ref):
+        from riftlab import role_profiles
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        return self.p._envelope(grant, _strip_identifiers(role_profiles.profiles(summaries)), derived=derived)
+
     def contribution(self, access, group_ref, account_ref, match_id):
         """Per-player contribution for one match of this account, relative to its other stored matches."""
         from riftlab import contribution

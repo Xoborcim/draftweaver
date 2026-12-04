@@ -127,7 +127,7 @@ export function MemberPage({ id }: { id: string }) {
           </div>
           <div className="member-line">{a.champions.map((ch: Row) => <span key={ch.champion_name} className="chip"><ChampIcon id={ch.champion_id} name={ch.champion_name} size={22} link={false} />{champLabel(ch.champion_name)} · {ch.games}</span>)}</div>
           <div className="row-actions">
-            {([["Overview", "/overview"], ["Match history", "/matches"], ["Champions", "/champions"], ["Career and trends", "/analytics/career"], ["Laning", "/analytics/laning"],
+            {([["Overview", "/overview"], ["Match history", "/matches"], ["Champions", "/champions"], ["Career and trends", "/analytics/career"], ["Roles", "/analytics/roles"], ["Laning", "/analytics/laning"],
               ["Economy", "/analytics/economy"], ["Deaths", "/analytics/deaths"], ["Records", "/records"]] as [string, string][]).map(([label, to]) =>
               <button key={to} className="ghost small" onClick={() => viewAccount(a.id, to, go, group!)}>{label}</button>)}
             {!member.you && <button className="small" data-testid="profile-duo" onClick={() => viewAccount(a.id, "/duo", go, group!)}>Duo Lab</button>}

@@ -706,3 +706,9 @@ tr.self td { font-weight: 600; }
 .draft-page button.link { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
 .draft-page button.link:hover { text-decoration: underline; }
 @media (max-width: 1150px) { .draft-board { grid-template-columns: 1fr 1fr; } .draft-bans { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; } }
+
+/* Role profiles */
+.role-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.role-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line, #2a3340); color: inherit; text-decoration: none; }
+.role-chip.empty { opacity: .5; }
+.role-card { margin-bottom: 12px; }

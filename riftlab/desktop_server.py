@@ -416,6 +416,14 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
 
     contribution_validation: dict = {}
 
+    @app.get("/roles")
+    def roles_view():
+        from riftlab import role_profiles
+        with read_archive() as archive:
+            _, rows = owner_summaries(archive)
+        return role_profiles.profiles(rows)
+
+
     @app.get("/matches/{match_id}/contribution")
     def contribution_route(match_id: str):
         from riftlab import contribution

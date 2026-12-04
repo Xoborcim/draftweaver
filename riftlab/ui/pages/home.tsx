@@ -10,6 +10,7 @@ import { Link, routes, useCrumbs, useRouter } from "../router";
 import { MatchRow } from "./matches";
 import { chooseExport } from "./labs";
 import { InsightsPanel } from "../insights";
+import { RoleProfiles } from "../roles";
 
 /* --------------------------------------------------------------------------------------------- overview */
 
@@ -69,10 +70,11 @@ export function OverviewPage({ filters }: { filters: GlobalFilters }) {
 export function AnalyticsPage({ filters, section }: { filters: GlobalFilters; section: string }) {
   const { go, setParams } = useRouter();
   const res = useData<Row>("/analytics" + filterQuery(filters), { keep: true });
-  const titles: Row = { career: "Career", laning: "Laning", economy: "Economy", deaths: "Death analysis" };
+  const titles: Row = { career: "Career", roles: "Roles", laning: "Laning", economy: "Economy", deaths: "Death analysis" };
   useCrumbs([{ label: "Analytics", to: "/analytics/career" }, { label: titles[section] ?? "Career" }], [section]);
   return <div className="page">
-    <Tabs value={section as any} onChange={v => go("/analytics/" + v)} tabs={[["career", "Career"], ["laning", "Laning"], ["economy", "Economy"], ["deaths", "Death analysis"]]} />
+    <Tabs value={section as any} onChange={v => go("/analytics/" + v)} tabs={[["career", "Career"], ["roles", "Roles"], ["laning", "Laning"], ["economy", "Economy"], ["deaths", "Death analysis"]]} />
+    {section === "roles" ? <div className="tab-body"><RoleProfiles /></div> :
     <div className="tab-body"><Async state={res} label="Computing analytics…">{a => !a.summary.games ? <Empty title="No eligible matches in this scope" /> : <>
       {section === "career" && <div className="grid2">
         <Panel title="Season performance" info="Seasons inferred from game versions; 2025–2026 use Riot's published patch boundaries.">
@@ -109,7 +111,7 @@ export function AnalyticsPage({ filters, section }: { filters: GlobalFilters; se
           <DataTable rows={a.phases} columns={[{ key: "p", label: "Phase", render: (r: Row) => nice(r.phase) }, { key: "d", label: "Deaths", render: (r: Row) => r.deaths, align: "right" },
             { key: "m", label: "Minutes", render: (r: Row) => num(r.minutes_exposed, 0), align: "right" },
             { key: "r", label: "Per 10 min", render: (r: Row) => <Sample value={{ value: r.deaths_per_10, n: r.games, low: r.interval_low, high: r.interval_high }} digits={2} /> }]} /></Panel></div></div>}
-    </>}</Async></div>
+    </>}</Async></div>}
   </div>;
 }
 

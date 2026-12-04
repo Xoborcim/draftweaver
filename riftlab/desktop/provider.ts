@@ -119,6 +119,7 @@ export async function remoteProvider(request: Request, context: Context): Promis
   if (method === "GET" && route === "/insights") return data(views + "/insights" + pick(search, ["role", "queue"]));
   if (method === "GET" && route === "/sessions") return data(views + "/sessions" + pick(search, ["ranked"]));
   if (method === "GET" && route === "/activity") return data(views + "/activity");
+  if (method === "GET" && route === "/roles") return data(views + "/roles");
   if (method === "GET" && route === "/search") {
     const result = await data(views + "/search" + pick(search, ["q"]));
     return { ...result, players: [] };
