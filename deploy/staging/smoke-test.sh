@@ -15,7 +15,7 @@ BASE="http://127.0.0.1:${PORT}"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 REPORT="reports/smoke-${STAMP}.md"
 PASSED=0; FAILED=0; FAILURES=()
-mkdir -p reports
+./ensure-staging-dirs.sh || { echo "cannot create reports/; run as the deployment user" >&2; exit 1; }
 
 log()  { printf '%s\n' "$*" | tee -a "$REPORT"; }
 pass() { PASSED=$((PASSED + 1)); log "PASS  $1"; }

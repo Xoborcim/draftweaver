@@ -2,7 +2,7 @@
 # Staging preflight. Run before starting or after changing secrets. Read-only except temporary check containers.
 #   ./preflight.sh              host checks + in-container checks (needs the staging image; smoke-test builds it)
 #   ./preflight.sh --host-only  host checks only
-# Never prints secret values. Exit code 0 only if every check passes.
+# Never prints secret values. Exit code 0 only if every check passes. Creates reports/ (mode 700) if missing.
 set -uo pipefail
 cd "$(dirname "$0")"
 COMPOSE=(docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env)
@@ -49,7 +49,8 @@ backup_mode=${backups##* }
 [[ "$backups" == "${uid}:${gid} "* && "$backup_mode" =~ ^[0-7]+$ && $(( 8#$backup_mode & 2 )) -eq 0 ]] \
   && ok "staging-backups/ owned by ${uid}:${gid}, not world-writable" \
   || bad "staging-backups/ owned by ${uid}:${gid}, not world-writable (found ${backups})" "sudo chown ${uid}:${gid} staging-backups && chmod 750 staging-backups"
-[ -w reports ] && ok "reports/ writable" || bad "reports/ writable" "mkdir -p reports"
+[ "$(id -u)" = "$uid" ] && ./ensure-staging-dirs.sh
+[ -d reports ] && [ -w reports ] && ok "reports/ writable" || bad "reports/ writable" "run ./ensure-staging-dirs.sh as the deployment user (creates reports/ with mode 700)"
 # tmpfs mounts are created root-owned on Linux unless Compose passes uid/gid/mode; check the rendered configuration.
 want_work="/work:size=512m,uid=${uid},gid=${gid},mode=0750"
 if "${COMPOSE[@]}" --profile tools config 2>/dev/null | grep -qF -- "$want_work"; then

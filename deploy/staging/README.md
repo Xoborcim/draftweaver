@@ -7,6 +7,12 @@ Staging lives in `/srv/services/draftweaver/staging` and listens on `127.0.0.1:8
 archive or exports. The worker has no internet route, so no Riot request is possible. Nothing here creates the
 production environment.
 
+## Status
+
+**dev3 passed the homelab acceptance run: 37/37 smoke checks, host preflight 16/16, container preflight 22/22**
+(see `docs/selfhosted/07-m1-operations.md`, "M1 homelab validation"). M1 closeout adds `ensure-staging-dirs.sh`, which
+creates `reports/` (mode 700) on a fresh extraction; every entry point calls it.
+
 ## What changed in dev3: tmpfs ownership
 
 dev2 fixed secret ownership (all host and migrate/API/worker preflight checks passed on the homelab), but the tools
@@ -73,7 +79,7 @@ cp -p staging-dev2/deploy/staging/staging.ids.env staging/deploy/staging/
 cp -a staging-dev2/deploy/staging/staging-secrets staging/deploy/staging/     # -a keeps owner, mode 700/600
 cp -a staging-dev2/deploy/staging/staging-backups staging/deploy/staging/
 cd staging/deploy/staging && ./preflight.sh --host-only                          # now 16 checks, all "ok"
-./smoke-test.sh 2>&1 | tee reports/last-run.txt
+./ensure-staging-dirs.sh && ./smoke-test.sh 2>&1 | tee reports/last-run.txt
 ```
 
 If you prefer a completely fresh synthetic database instead, run `./cleanup.sh --purge` in `staging-dev2/deploy/staging`
@@ -127,7 +133,7 @@ To use a different non-root account than the one running the script: `sudo RIFTL
 
 ```sh
 cd /srv/services/draftweaver/staging/deploy/staging
-./smoke-test.sh 2>&1 | tee reports/last-run.txt
+./ensure-staging-dirs.sh && ./smoke-test.sh 2>&1 | tee reports/last-run.txt
 ```
 
 It runs the host preflight, builds the image for your UID/GID (3–8 minutes on the i7-2620M the first time), runs the

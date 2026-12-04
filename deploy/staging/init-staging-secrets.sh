@@ -22,7 +22,8 @@ if [ "$(id -u)" -ne 0 ] && { [ "$(id -u)" -ne "$uid" ] || [ "$(id -g)" -ne "$gid
   exit 1
 fi
 
-mkdir -p staging-secrets staging-backups reports
+mkdir -p staging-secrets staging-backups
+RIFTLAB_UID=$uid RIFTLAB_GID=$gid ./ensure-staging-dirs.sh
 for name in postgres_password token_pepper riot_api_key; do
   file="staging-secrets/$name"
   if [ -e "$file" ]; then

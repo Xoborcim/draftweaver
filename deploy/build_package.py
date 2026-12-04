@@ -74,7 +74,7 @@ def payload(relative):
     return data
 
 
-def main():
+def main(out_dir=None):
     files = collect()
     problems = audit(files)
     if problems:
@@ -84,7 +84,7 @@ def main():
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "nogit"
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip())
     name = f"{PREFIX}-{SERVER_VERSION}-{commit}{'-dirty' if dirty else ''}"
-    out_dir = ROOT / "release" / "staging"
+    out_dir = Path(out_dir) if out_dir else ROOT / "release" / "staging"
     out_dir.mkdir(parents=True, exist_ok=True)
     archive = out_dir / f"{name}.tar.gz"
     manifest = []

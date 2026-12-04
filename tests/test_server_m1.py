@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 import threading
 from uuid import uuid4
@@ -643,3 +644,50 @@ def test_dev3_scripts_check_tmpfs_and_backups():
     for path in (STAGING_COMPOSE, PRODUCTION_COMPOSE, ROOT / "deploy" / "Dockerfile"):
         text = path.read_text(encoding="utf-8")
         assert "mode=1777" not in text and "mode=0777" not in text and "chmod 777" not in text
+
+
+# ------------------------------------------------------------------- M1 closeout: clean package extraction
+
+import importlib.util
+import shutil
+import stat
+import subprocess
+import tarfile
+
+
+def build_package_into(directory):
+    spec = importlib.util.spec_from_file_location("build_package", ROOT / "deploy" / "build_package.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.main(directory) == 0
+    archives = list(Path(directory).glob("*.tar.gz"))
+    assert len(archives) == 1
+    return archives[0]
+
+
+def test_clean_extraction_creates_reports_directory(tmp_path):
+    archive = build_package_into(tmp_path / "out")
+    target = tmp_path / "extract"
+    with tarfile.open(archive) as tar:
+        names = tar.getnames()
+        tar.extractall(target, filter="data")
+    root = target / "draftweaver-staging"
+    staging = root / "deploy" / "staging"
+    # The archive carries no empty directories and nothing generated on a host.
+    assert not any("/reports" in name or "staging-secrets" in name.replace("init-staging-secrets", "")
+                   or name.endswith("staging.ids.env") for name in names)
+    assert not (staging / "reports").exists()
+    assert (staging / "ensure-staging-dirs.sh").exists()
+    for script in ("init-staging-secrets.sh", "preflight.sh", "smoke-test.sh"):
+        assert "ensure-staging-dirs.sh" in (staging / script).read_text(encoding="utf-8"), script
+    with tarfile.open(archive) as tar:
+        assert tar.getmember("draftweaver-staging/deploy/staging/ensure-staging-dirs.sh").mode == 0o755
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash not available; static checks above still ran")
+    for _ in range(2):  # creating twice is safe and leaves the directory in place
+        result = subprocess.run([bash, "ensure-staging-dirs.sh"], cwd=staging, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    assert (staging / "reports").is_dir()
+    if os.name == "posix":
+        assert stat.S_IMODE((staging / "reports").stat().st_mode) == 0o700

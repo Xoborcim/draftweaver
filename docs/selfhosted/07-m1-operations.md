@@ -165,3 +165,40 @@ preflight rejects world-writable private directories (`/work`, `/data`, `/backup
 and checks `/backups` when mounted; the smoke test verifies `/work` ownership and mode and `/backups` writability.
 A regression test fails if any future tmpfs or volume in either Compose file is not owned by the runtime user or not
 covered by preflight.
+
+## M1 homelab validation (0.5.0.dev3) — passed
+
+Grobert deployed `draftweaver-staging-0.5.0.dev3-bb783d6.tar.gz` on the Debian 13 homelab (Dell Precision M4600,
+i7-2620M, 7.6 GiB, Docker 26.1.5, Compose 2.26.1, deployment identity 1000:1000). **All 37 smoke checks passed, with
+no failures and no skipped checks.** M1 is approved.
+
+| Area | Result |
+| --- | --- |
+| Host preflight | 16/16 |
+| Container preflight | 22/22 |
+| Identity | migrate, API, worker and tools run as 1000:1000; PostgreSQL as its own non-root user |
+| Hardening | Read-only application filesystems; all capabilities dropped; secrets mode 0600 |
+| Secret isolation | API receives only `postgres_password` and `token_pepper`; only the worker receives the (fake) Riot key |
+| Network | Worker cannot reach Riot or the internet; PostgreSQL has no published port; API on 127.0.0.1:8773 only |
+| Coexistence | Existing homelab services unaffected; production storage untouched |
+
+| Measurement | Value |
+| --- | --- |
+| Available RAM before deployment / with staging running / minimum during import | 6.04 GB / 5.84 GB / 5.56 GB |
+| Swap used | none |
+| Idle memory: PostgreSQL / API / worker | 40 MB / 62 MB / 47 MB |
+| 400 synthetic jobs | 20 s |
+| 300-match synthetic import | 24 s, zero checksum failures |
+| Peak system load / CPU temperature | 1.84 / 78 °C |
+
+The staging footprint (about 200 MB including the import peak) is far inside the configured limits
+(PostgreSQL 1 GB, API 512 MB, worker 512 MB), which stay unchanged.
+
+**Closeout fix.** A fresh extraction has no `reports/` directory (archives and Git do not carry empty directories), and
+the dev3 upgrade path skipped `init-staging-secrets.sh`, so the host preflight failed until `reports/` was created by
+hand. `deploy/staging/ensure-staging-dirs.sh` now creates it (mode 700, owned by the deployment user; ownership passed
+explicitly when run as root) and is called by `init-staging-secrets.sh`, `preflight.sh` and `smoke-test.sh`. A
+clean-extraction regression test builds the package, extracts it and checks that the directory is created.
+
+Checkpoint: tag `v0.5.0-m1` marks this verified infrastructure milestone. It is **not** a production release: there is
+no central archive, no authentication and no production deployment yet.
