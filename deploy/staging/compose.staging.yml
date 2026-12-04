@@ -7,7 +7,7 @@ name: draftweaver-staging
 # Identity: app containers run as the deployment user that owns the 0600 secret files. init-staging-secrets.sh
 # records that user's numeric IDs in staging.ids.env; Compose refuses to start without them.
 x-server: &server
-  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.7.0-dev1}
+  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.8.0-dev1}
   build:
     context: ../..
     dockerfile: deploy/Dockerfile

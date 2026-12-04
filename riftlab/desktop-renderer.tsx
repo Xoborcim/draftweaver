@@ -2,9 +2,10 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "rea
 import { createRoot } from "react-dom/client";
 import { ChampIcon, champLabel } from "./ui/assets";
 import {
-  DataVersion, EMPTY_FILTERS, GlobalFilters, Loading, Row, ROLES, Toast, ToastContext, WorkspaceContext, api, cls, dateText, invalidate,
+  type Connection, ConnectionContext, DataVersion, EMPTY_FILTERS, GlobalFilters, Loading, Row, ROLES, Toast, ToastContext, WorkspaceContext, api, cls, dateText, invalidate,
   queueName, useData, useDebounced, useWorkspaceState,
 } from "./ui/core";
+import { ConnectionBadge, ConnectionBanner, ContextSelectors } from "./ui/connection";
 import { Link, RouterProvider, routes, useRouter } from "./ui/router";
 import "./ui/styles.css";
 
@@ -28,7 +29,14 @@ const Home = { Overview: lazy(() => import("./ui/pages/home").then(m => ({ defau
   Sync: lazy(() => import("./ui/pages/home").then(m => ({ default: m.SyncPage }))),
   Settings: lazy(() => import("./ui/pages/home").then(m => ({ default: m.SettingsPage }))) };
 
+const Connect = { Page: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.ConnectPage }))),
+  Account: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.AccountPage }))),
+  Admin: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.AdminPage }))),
+  ServerData: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.ServerDataPage }))) };
+
 const ICON: Row = {
+  connection: "M5 12a7 7 0 0114 0M8.5 12a3.5 3.5 0 017 0M12 12v8M8 20h8", account: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21v-1a7 7 0 0114 0v1",
+  admin: "M12 3l8 4v6c0 4-3.5 7-8 8-4.5-1-8-4-8-8V7zM9 12l2 2 4-4",
   overview: "M3 11l9-7 9 7v9a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1z", matches: "M4 6h16M4 12h16M4 18h16",
   analytics: "M4 19V9M10 19V5M16 19v-7M22 19H2", champions: "M12 3l3 6 6 .8-4.5 4.3 1 6.2L12 17l-5.5 3.3 1-6.2L3 9.8 9 9z",
   players: "M8 11a4 4 0 100-8 4 4 0 000 8zM2 21v-1a6 6 0 0112 0v1M17 11a3 3 0 100-6M22 21v-1a5 5 0 00-4-4.9",
@@ -45,6 +53,7 @@ const NAV: { section?: string; items: [string, string, string][] }[] = [
   { section: "Labs", items: [["duo", "Duo Lab", "/duo"], ["team", "Team Lab", "/team"], ["training", "Training", "/training"]] },
   { section: "Library", items: [["records", "Personal records", "/records"], ["activity", "Activity", "/activity"], ["bookmarks", "Bookmarks", "/bookmarks"], ["compare", "Compare", "/compare"]] },
   { section: "System", items: [["live", "Live & overlay", "/live"], ["sync", "Data sync", "/sync"], ["settings", "Settings", "/settings"]] },
+  { section: "Server", items: [["connection", "Connection", "/connect"], ["account", "Account", "/account"], ["admin", "Administration", "/admin"]] },
 ];
 const FLAT = NAV.flatMap(group => group.items);
 const Icon = ({ name, size = 18 }: { name: string; size?: number }) => <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true"
@@ -52,16 +61,20 @@ const Icon = ({ name, size = 18 }: { name: string; size?: number }) => <svg view
 
 function Sidebar({ collapsed, toggle, settings }: { collapsed: boolean; toggle(): void; settings?: Row }) {
   const { location } = useRouter();
+  const connection = React.useContext(ConnectionContext);
+  const isConnected = connection?.mode === "connected";
+  const visible = (to: string) => to !== "/admin" || (isConnected && connection?.role === "admin");
   const active = (to: string) => location.path === to || location.path.startsWith(to.split("/").slice(0, 2).join("/") + "/") || (to === "/matches" && location.path.startsWith("/match/"))
     || (to === "/champions" && location.path.startsWith("/champion/")) || (to === "/players" && location.path.startsWith("/player/"));
   return <aside className={cls("sidebar", collapsed && "collapsed")}>
     <div className="brand"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2l9 5v10l-9 5-9-5V7z" fill="none" stroke="currentColor" strokeWidth="1.8" /><path d="M12 7l4.5 2.5v5L12 17l-4.5-2.5v-5z" fill="currentColor" opacity=".55" /></svg>
       {!collapsed && <span>RiftLab</span>}<button className="collapse" onClick={toggle} title={(collapsed ? "Expand" : "Collapse") + " sidebar (Ctrl+B)"} aria-label="Toggle sidebar">{collapsed ? "»" : "«"}</button></div>
     <nav>{NAV.map((group, index) => <div key={index} className="nav-group">{group.section && !collapsed && <span className="nav-section">{group.section}</span>}
-      {group.items.map(([icon, label, to]) => <Link key={to} to={to} className={cls("nav-item", active(to) && "active")} title={collapsed ? label : undefined}>
+      {group.items.filter(([, , to]) => visible(to)).map(([icon, label, to]) => <Link key={to} to={to} className={cls("nav-item", active(to) && "active")} title={collapsed ? label : undefined}>
         <Icon name={icon} /><span>{label}</span></Link>)}</div>)}</nav>
+    {isConnected && connection ? <ContextSelectors connection={connection} collapsed={collapsed} /> :
     <div className="account" title={settings?.database}><div className="avatar">{settings?.riot_id?.slice(0, 2) ?? "RL"}</div>
-      {!collapsed && <div><strong>{settings?.riot_id ?? "RiftLab"}</strong><small>{settings?.found ? "Local archive connected" : "Archive unavailable"}</small></div>}</div>
+      {!collapsed && <div><strong>{settings?.riot_id ?? "RiftLab"}</strong><small>{settings?.found ? "Local archive connected" : "Archive unavailable"}</small></div>}</div>}
   </aside>;
 }
 
@@ -133,6 +146,8 @@ function Shell() {
   const filters: GlobalFilters = { ...EMPTY_FILTERS, ...(workspace.preferences.global_filters ?? {}) };
   const setFilters = (value: GlobalFilters) => workspace.setPreference("global_filters", value);
   const sync = (React.useContext(SyncContext));
+  const connection = React.useContext(ConnectionContext);
+  const isConnected = connection?.mode === "connected";
   useEffect(() => {
     let leader = false, timer: any;
     const keys = (event: KeyboardEvent) => {
@@ -161,6 +176,7 @@ function Shell() {
   const showFilters = path === "/overview" || path.startsWith("/analytics") || path === "/champions";
   const page = (() => {
     const [, first, second] = path.split("/");
+    if (connection?.mode === "unset" && first !== "connect" && first !== "settings") return <Connect.Page />;  // first launch
     const id = second ? decodeURIComponent(second) : "";
     switch (first) {
       case "overview": return <Home.Overview filters={filters} />;
@@ -180,7 +196,10 @@ function Shell() {
       case "compare": return <Misc.Compare />;
       case "overlay": return <Live.Page />;
       case "live": return second === "session" ? <Live.Report key={path} id={decodeURIComponent(path.split("/")[3] ?? "")} /> : <Live.Page />;
-      case "sync": return <Home.Sync sync={sync} />;
+      case "sync": return isConnected ? <Connect.ServerData /> : <Home.Sync sync={sync} />;
+      case "connect": return <Connect.Page />;
+      case "account": return <Connect.Account />;
+      case "admin": return <Connect.Admin />;
       case "settings": return <Home.Settings />;
       default: return <div className="empty"><strong>Page not found</strong><button onClick={() => go("/overview")}>Go to overview</button></div>;
     }
@@ -196,9 +215,11 @@ function Shell() {
           : <span className="current">{section?.[1] ?? "RiftLab"}</span>}</nav>
         <button className="search-trigger" onClick={() => setPalette(true)}><svg viewBox="0 0 20 20" width="15" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M13 13l4 4" stroke="currentColor" strokeWidth="1.6" /></svg>
           Search<kbd>Ctrl K</kbd></button>
-        <SyncPill sync={sync} />
+        <ConnectionBadge connection={connection} />
+        {!isConnected && <SyncPill sync={sync} />}
         <button className="ghost icon" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
       </header>
+      <ConnectionBanner connection={connection} />
       {showFilters && <FilterBar filters={filters} setFilters={setFilters} />}
       <main id="content"><Suspense fallback={<Loading label="Loading view…" />}>{page}</Suspense></main>
     </div>
@@ -218,6 +239,22 @@ function App() {
   const [toast, setToast] = useState<string | null>(null);
   const generation = useRef<number | null>(null);
   const scroller = useRef<HTMLElement | null>(null);
+  const [connection, setConnection] = useState<Connection | null>(null);
+  const identity = useRef<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    const apply = (state: Connection | null) => {
+      if (!live || !state) return;
+      // A new generation means another server, user, group, account or mode: drop everything loaded so far so no
+      // data of the previous context can be shown under the new one.
+      if (identity.current !== null && identity.current !== state.generation) { invalidate("/"); setVersion(v => v + 1); }
+      identity.current = state.generation;
+      setConnection(state);
+    };
+    const unsubscribe = window.riftlab.onConnection(apply);
+    window.riftlab.connection().then(apply).catch(() => undefined);
+    return () => { live = false; unsubscribe(); };
+  }, []);
   useEffect(() => { scroller.current = document.getElementById("content"); });
   useEffect(() => {
     let live = true, timer: any;
@@ -236,11 +273,11 @@ function App() {
     poll();
     return () => { live = false; clearTimeout(timer); };
   }, []);
-  return <ToastContext.Provider value={setToast}><WorkspaceContext.Provider value={workspace}><DataVersion.Provider value={version}>
+  return <ToastContext.Provider value={setToast}><ConnectionContext.Provider value={connection}><WorkspaceContext.Provider value={workspace}><DataVersion.Provider value={version}>
     <SyncContext.Provider value={sync}>
       <RouterProvider scroller={{ get current() { return document.getElementById("content"); } } as any}><Shell /></RouterProvider>
       {toast && <Toast message={toast} onClose={() => setToast(null)} />}
-    </SyncContext.Provider></DataVersion.Provider></WorkspaceContext.Provider></ToastContext.Provider>;
+    </SyncContext.Provider></DataVersion.Provider></WorkspaceContext.Provider></ConnectionContext.Provider></ToastContext.Provider>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

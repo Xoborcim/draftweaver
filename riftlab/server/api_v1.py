@@ -9,7 +9,7 @@ from __future__ import annotations
 from ipaddress import ip_address
 import logging
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,7 +20,7 @@ from riftlab.server.auth.groups import Access, GroupService
 from riftlab.server.auth.ratelimit import RateLimited
 from riftlab.server.auth.service import AuthService, Client, Principal
 from riftlab.server.logs import event
-from riftlab.server.protected import MAX_LIMIT, MAX_OFFSET, ProtectedAnalytics, filters
+from riftlab.server.protected import MAX_LIMIT, MAX_OFFSET, DesktopViews, ProtectedAnalytics, filters
 
 log = logging.getLogger("riftlab.api")
 MAX_BODY = 16 * 1024
@@ -100,13 +100,23 @@ class AccountRequest(Body):
 
 
 # ------------------------------------------------------------------------------------------------ plumbing
-def error_response(status, code, message, *, retry_after=None):
+def error_response(status, code, message, *, retry_after=None, reason=None):
     headers = {}
     if retry_after:
         headers["Retry-After"] = str(int(retry_after))
     if status == 401:
         headers["WWW-Authenticate"] = "Bearer"
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status, headers=headers)
+    body = {"code": code, "message": message}
+    if reason:
+        body["reason"] = reason
+    return JSONResponse({"error": body}, status_code=status, headers=headers)
+
+
+class TeamExplore(Body):
+    members: list[str] = Field(min_length=5, max_length=5)
+    queue: int = 440
+    days: int | None = Field(None, ge=1, le=3650)
+    weights: dict[str, float] | None = None
 
 
 class BodyLimit:
@@ -165,7 +175,8 @@ def install(app, config, database, *, auth: AuthService, groups: GroupService, a
 
     @app.exception_handler(AuthError)
     async def auth_error(_request, error: AuthError):
-        return error_response(error.status, error.code, error.message, retry_after=error.retry_after)
+        return error_response(error.status, error.code, error.message, retry_after=error.retry_after,
+                              reason=getattr(error, "reason", None))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, error: RequestValidationError):
@@ -399,6 +410,78 @@ def install(app, config, database, *, auth: AuthService, groups: GroupService, a
     def ranks(group_id: str, account_id: str, caller: Access = Depends(access),
               limit: int = Query(100, ge=1, le=MAX_LIMIT)):
         return analytics.ranks(caller, group_id, account_id, limit=limit)
+
+    # ------------------------------------------------------------------------------- desktop views (M4)
+    # The screens of the connected desktop: same functions as the standalone desktop, same authorization.
+    views = DesktopViews(analytics)
+    base = "/groups/{group_id}/accounts/{account_id}/views"
+
+    @v1.get(base + "/analytics")
+    def view_analytics(group_id: str, account_id: str, caller: Access = Depends(access),
+                       params: dict = Depends(analytics_filters)):
+        return views.analytics(caller, group_id, account_id, params)
+
+    @v1.get(base + "/explorer")
+    def view_explorer(group_id: str, account_id: str, caller: Access = Depends(access),
+                      params: dict = Depends(analytics_filters), result: str | None = Query(None, max_length=8),
+                      teammate: str | None = Query(None, max_length=64),
+                      teammate_champion: str | None = Query(None, max_length=32),
+                      opponent_champion: str | None = Query(None, max_length=32),
+                      q: str | None = Query(None, max_length=60), ids: str | None = Query(None, max_length=4400),
+                      limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=MAX_OFFSET)):
+        return views.explorer(caller, group_id, account_id, params, result=result, teammate=teammate,
+                              teammate_champion=teammate_champion, opponent_champion=opponent_champion, q=q, ids=ids,
+                              offset=offset, limit=limit)
+
+    @v1.get(base + "/matches/{match_id}")
+    def view_match(group_id: str, account_id: str, match_id: str, caller: Access = Depends(access)):
+        return views.match(caller, group_id, account_id, match_id)
+
+    @v1.get(base + "/champions/{champion_name}")
+    def view_champion(group_id: str, account_id: str, champion_name: str = Path(max_length=32),
+                      caller: Access = Depends(access), params: dict = Depends(analytics_filters)):
+        params.pop("champion", None)
+        return views.champion(caller, group_id, account_id, champion_name, params)
+
+    @v1.get(base + "/records")
+    def view_records(group_id: str, account_id: str, caller: Access = Depends(access),
+                     role: str | None = Query(None, max_length=16), queue: int | None = Query(None)):
+        return views.records(caller, group_id, account_id, role=role, queue=queue)
+
+    @v1.get(base + "/sessions")
+    def view_sessions(group_id: str, account_id: str, caller: Access = Depends(access), ranked: bool = Query(True)):
+        return views.sessions(caller, group_id, account_id, ranked=ranked)
+
+    @v1.get(base + "/activity")
+    def view_activity(group_id: str, account_id: str, caller: Access = Depends(access)):
+        return views.activity(caller, group_id, account_id)
+
+    @v1.get(base + "/search")
+    def view_search(group_id: str, account_id: str, caller: Access = Depends(access),
+                    q: str = Query("", max_length=60)):
+        return views.search(caller, group_id, account_id, q)
+
+    @v1.get(base + "/status")
+    def view_status(group_id: str, account_id: str, caller: Access = Depends(access)):
+        return views.status(caller, group_id, account_id)
+
+    @v1.get(base + "/team/members/{member}")
+    def view_team_profile(group_id: str, account_id: str, member: str = Path(max_length=48),
+                          caller: Access = Depends(access), queue: int = Query(420), days: int | None = Query(None),
+                          mode: str = Query("all", max_length=8), cohort: str = Query("self", max_length=200)):
+        return views.team_profile(caller, group_id, account_id, member, queue=queue, days=days, mode=mode,
+                                  cohort=tuple(cohort.split(",")))
+
+    @v1.get(base + "/team/pairs")
+    def view_team_pairs(group_id: str, account_id: str, caller: Access = Depends(access),
+                        left: str = Query(max_length=48), right: str = Query(max_length=48), queue: int = Query(440),
+                        days: int | None = Query(None)):
+        return views.team_pairs(caller, group_id, account_id, left, right, queue=queue, days=days)
+
+    @v1.post(base + "/team/explore")
+    def view_team_explore(group_id: str, account_id: str, body: TeamExplore, caller: Access = Depends(access)):
+        return views.team_explore(caller, group_id, account_id, body.members, queue=body.queue, days=body.days,
+                                  weights=body.weights)
 
     app.include_router(v1)
     return v1

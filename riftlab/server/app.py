@@ -54,6 +54,13 @@ def create_server_app(config, database: Database | None = None, *, pepper: str |
     install(app, config, database, auth=app.state.auth, groups=app.state.groups, analytics=app.state.analytics)
     app.add_middleware(BodyLimit)
 
+    @app.get("/v1/compat")
+    def compat():
+        """Desktop compatibility check before sign-in: API generation and revision only (no software version)."""
+        from riftlab.server import API_GENERATION, API_REVISION, MINIMUM_DESKTOP
+        return {"service": "riftlab", "api": API_GENERATION, "revision": API_REVISION,
+                "minimum_desktop": MINIMUM_DESKTOP}
+
     @app.get("/v1/health")
     def health():
         """Liveness: the process is up. Never touches private data."""

@@ -254,6 +254,21 @@ for c in json.load(open(sys.argv[1]))['checks']:
 else
   fail "m3 check run" "see reports/m3-check-${STAMP}.json"
 fi
+log ""; log "## M4: connected desktop API (synthetic identities)"
+start=$SECONDS
+"${COMPOSE[@]}" run --rm -T tools "riftlab-server m4-check --base-url http://api:8443 --report /work/m4.json >/dev/null 2>&1; cat /work/m4.json"   > "reports/m4-check-${STAMP}.json" 2>/dev/null
+m4_total=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['checks']))" "reports/m4-check-${STAMP}.json" 2>/dev/null)
+if [ -n "$m4_total" ]; then
+  while IFS=$'	' read -r ok name detail; do
+    [ "$ok" = True ] && pass "m4: ${name}" || fail "m4: ${name}" "$detail"
+  done < <(python3 -c "
+import json, sys
+for c in json.load(open(sys.argv[1]))['checks']:
+    print(c['ok'], c['check'], c['detail'].replace('	', ' '), sep='	')" "reports/m4-check-${STAMP}.json")
+  log "m4 view seconds: $(python3 -c "import json,sys; v=json.load(open(sys.argv[1]))['view_seconds']; print(json.dumps({'first': v['first_summary'], 'cached': v['cached_summary']}))" "reports/m4-check-${STAMP}.json") (total $((SECONDS - start)) s)"
+else
+  fail "m4 check run" "see reports/m4-check-${STAMP}.json"
+fi
 api_logs=$("${COMPOSE[@]}" logs --no-color api 2>&1)
 if ! echo "$api_logs" | grep -qE 'rl[ari]_[A-Za-z0-9_-]{16}|Bearer rl[ari]_|"password"'; then
   pass "API logs contain no tokens, invitation codes or password fields"; else fail "API logs contain no tokens"; fi

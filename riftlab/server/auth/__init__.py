@@ -6,9 +6,10 @@ from datetime import timezone
 class AuthError(Exception):
     """A client-facing failure with a stable code. Messages are generic and never echo secrets or input."""
 
-    def __init__(self, status, code, message, *, retry_after=None):
+    def __init__(self, status, code, message, *, retry_after=None, reason=None):
         super().__init__(message)
         self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
+        self.reason = reason  # optional machine-readable detail for the token holder (refresh failures only)
 
 
 def not_found():

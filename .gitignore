@@ -64,3 +64,6 @@ deploy/staging/reports/
 !deploy/staging/init-staging-secrets.sh
 deploy/staging/staging.ids.env
 deploy/.env.tmp
+
+# M4 Electron E2E run output (synthetic, regenerated per run)
+tests/e2e/out/

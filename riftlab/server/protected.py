@@ -268,6 +268,208 @@ class ProtectedAnalytics:
         return self._envelope(grant, [dict(row) for row in rows], source="official Riot League-V4 observations")
 
 
+# ================================================================================================ desktop views (M4)
+# The connected desktop renders the same screens as in standalone mode. These views call the same functions as the
+# local desktop backend (riftlab.profiles over derived match summaries, riftlab.analytics, riftlab.team), on the
+# server's derived summaries, after the same authorization. Private desktop data (bookmarks, notes, training goals,
+# favourites, live sessions) is never sent to or stored on the server: the views take no training input and the
+# desktop merges its local bookmarks and notes itself.
+DERIVE_LIMIT = 400
+EXPLORER_IDS = 200
+PLAYER_KEY = re.compile(r"^[0-9a-f]{8,64}$")
+
+
+class DesktopViews:
+    def __init__(self, protected: ProtectedAnalytics):
+        self.p = protected
+        self._derive_lock = threading.Lock()
+
+    def _derived(self, access, grant, settings):
+        def compute():
+            from riftlab.match_detail import player_key
+            cache = service.ServerDerivedCache(self.p.database)
+            with self._derive_lock:  # one writer of derived rows per API process
+                refreshed = cache.refresh(settings, limit=DERIVE_LIMIT)
+            key = refreshed["owner_key"] or player_key(self.p.salt, grant.puuid)
+            return key, cache.summaries(key), cache.appearances(key), refreshed
+        key, summaries, appearances, refreshed = self.p._compute(access, compute)
+        return summaries, appearances, {"built": refreshed.get("built", 0), "pending": refreshed.get("pending", 0)}
+
+    def analytics(self, access, group_ref, account_ref, params, *, heatmap_limit=5000):
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        result, hit = self.p._cached(access, settings, "analytics", params)
+        heatmap = result.get("heatmap")
+        if heatmap and len(heatmap.get("points") or ()) > heatmap_limit:
+            result = {**result, "heatmap": {**heatmap, "points": heatmap["points"][:heatmap_limit], "truncated": True}}
+        return self.p._envelope(grant, result, params=params, hit=hit)
+
+    def explorer(self, access, group_ref, account_ref, params, *, result=None, teammate=None, teammate_champion=None,
+                 opponent_champion=None, q=None, ids=None, offset=0, limit=50):
+        from riftlab import profiles
+        if result is not None and result not in ("win", "loss", "remake"):
+            raise invalid_request("Unknown result filter.")
+        if teammate is not None and not PLAYER_KEY.match(teammate):
+            raise invalid_request("Unknown teammate.")
+        for champion in (teammate_champion, opponent_champion):
+            if champion is not None:
+                filters(champion=champion)
+        if q is not None and len(q) > 60:
+            raise invalid_request("Search text is at most 60 characters.")
+        selected = None
+        if ids is not None:
+            selected = [item for item in ids.split(",") if item]
+            if len(selected) > EXPLORER_IDS or not all(MATCH_ID.match(item) for item in selected):
+                raise invalid_request(f"At most {EXPLORER_IDS} match IDs.")
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, appearances, derived = self._derived(access, grant, settings)
+        query = profiles.MatchQuery(params.get("queue"), params.get("role"), params.get("champion"),
+                                    params.get("patch"), result, params.get("since_ms"), params.get("until_ms"),
+                                    teammate, teammate_champion, opponent_champion, None, selected is not None,
+                                    (q or "").strip() or None)
+        tracked = self.p._group_player_keys(grant)
+        page = profiles.browse(summaries, query, offset=offset, limit=limit, training={}, appearances=appearances,
+                               tracked=tracked, bookmarks=frozenset(selected or ()), favorites=frozenset())
+        for row in page["matches"]:  # bookmark state is the desktop's private data, merged locally
+            row["bookmarked"] = False
+        return self.p._envelope(grant, _strip_identifiers(page), params=params, derived=derived)
+
+    def match(self, access, group_ref, account_ref, match_id):
+        """Match detail plus the summary, neighbours and history-based coaching the desktop shows (no training)."""
+        from riftlab import profiles
+        envelope = self.p.match(access, group_ref, account_ref, match_id)
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, appearances, derived = self._derived(access, grant, settings)
+        view = envelope["data"]
+        summary = next((row for row in summaries if row["match_id"] == match_id), None)
+        for player in view.get("participants") or ():
+            key = player.get("player_key")
+            player["favorite"] = False
+            player["games_together"] = appearances.get(key, 0) if key else 0
+        index = next((i for i, row in enumerate(summaries) if row["match_id"] == match_id), None)
+        view["summary"] = summary
+        view["bookmarked"] = False
+        view["coaching"] = profiles.coaching(summary, summaries, view, training={}, notes=[]) if summary else None
+        view["neighbors"] = {"newer": summaries[index - 1]["match_id"] if index else None,
+                             "older": summaries[index + 1]["match_id"]
+                             if index is not None and index + 1 < len(summaries) else None}
+        return {**envelope, "data": _strip_identifiers(view), "derived": derived}
+
+    def champion(self, access, group_ref, account_ref, champion, params):
+        from riftlab import profiles
+        filters(champion=champion)
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, appearances, derived = self._derived(access, grant, settings)
+        queue = params.get("queue")
+        mine = [row for row in summaries if (row.get("champion_name") or "").casefold() == champion.casefold()
+                and row.get("eligible") and (queue is None or row["queue_id"] == queue)]
+        roles = {row.get("role") for row in mine}
+        selected = params.get("role") or (max(roles, key=lambda r: sum(row.get("role") == r for row in mine))
+                                          if roles else None)
+        result = profiles.champion_profile(summaries, champion, role=selected, queue=queue, patch=params.get("patch"),
+                                           since_ms=params.get("since_ms"), until_ms=params.get("until_ms"),
+                                           appearances=appearances)
+        if result["games"]:
+            scope = {**{k: v for k, v in params.items() if k != "role"}, "champion": champion}
+            if selected:
+                scope["role"] = selected
+            result["analytics"], _ = self.p._cached(access, settings, "analytics", filters(**scope))
+        result["favorite"] = False
+        return self.p._envelope(grant, _strip_identifiers(result), params={**params, "champion": champion},
+                                derived=derived)
+
+    def records(self, access, group_ref, account_ref, *, role=None, queue=None):
+        from riftlab import profiles
+        checked = filters(role=role, queue=queue)
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        data = profiles.records(summaries, role=checked.get("role"), queue=checked.get("queue"))
+        return self.p._envelope(grant, _strip_identifiers(data), params=checked, derived=derived)
+
+    def sessions(self, access, group_ref, account_ref, *, ranked=True):
+        from riftlab import profiles
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        data = {"sessions": profiles.sessions(summaries, ranked_only=ranked),
+                "form": profiles.form([row for row in summaries if not ranked or row["queue_id"] in profiles.RANKED], 20)}
+        return self.p._envelope(grant, _strip_identifiers(data), params={"ranked": ranked}, derived=derived)
+
+    def activity(self, access, group_ref, account_ref):
+        from riftlab import profiles
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        return self.p._envelope(grant, {"games": profiles.activity(summaries)}, derived=derived)
+
+    def search(self, access, group_ref, account_ref, text):
+        """Champions and this account's matches. Other players are not searchable on the server."""
+        from riftlab import profiles
+        text = (text or "").strip()[:60]
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        return self.p._envelope(grant, profiles.search(summaries, [], text, []), derived=derived)
+
+    def status(self, access, group_ref, account_ref):
+        """What the server holds for this account: match counts and derivation progress (no collection details)."""
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        times = [row["started_ms"] for row in summaries if row.get("started_ms")]
+        queues = {}
+        for row in summaries:
+            queues[str(row["queue_id"])] = queues.get(str(row["queue_id"]), 0) + 1
+        return self.p._envelope(grant, {"matches": len(summaries), "queues": queues,
+                                        "oldest_ms": min(times) if times else None,
+                                        "newest_ms": max(times) if times else None}, derived=derived)
+
+    # ------------------------------------------------------------------------------------------ Team Lab
+    def _visible(self, access, grant, settings, tokens):
+        visible, _ = self.p._compute(access, lambda: self.p._team_catalog(grant, settings))
+        if not set(tokens) <= set(visible):
+            raise not_found()
+
+    def team_profile(self, access, group_ref, account_ref, member, *, queue=420, days=None, mode="all",
+                     cohort=("self",)):
+        if queue not in (420, 440) or mode not in ("all", "with", "without"):
+            raise invalid_request("Team Lab queues are 420 or 440; modes are all, with or without.")
+        days = bounded_int(days, "days", 1, 3650)
+        cohort = tuple(dict.fromkeys(item for item in cohort if item))[:4] or ("self",)
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        self._visible(access, grant, settings, (member, *cohort))
+        params = {"member_id": member, "queue": queue, "days": days, "mode": mode, "with_ids": list(cohort)}
+        result, hit = self.p._cached(access, settings, "team_profile", params)
+        return self.p._envelope(grant, _strip_identifiers(result), params=params, hit=hit)
+
+    def team_pairs(self, access, group_ref, account_ref, left, right, *, queue=440, days=None):
+        from riftlab.team import pair_profile
+        if queue not in (420, 440) or left == right:
+            raise invalid_request("Choose two different accounts and a ranked queue.")
+        days = bounded_int(days, "days", 1, 3650)
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        self._visible(access, grant, settings, (left, right))
+
+        def compute():
+            with self.p.database.read() as connection:
+                return pair_profile(server_archive(connection, settings), left, right, queue=queue, days=days)
+        return self.p._envelope(grant, _strip_identifiers(self.p._compute(access, compute)),
+                                params={"left": left, "right": right, "queue": queue, "days": days})
+
+    def team_explore(self, access, group_ref, account_ref, members, *, queue=440, days=None, weights=None):
+        from riftlab.team import explore
+        if queue not in (420, 440) or not isinstance(members, list) or len(members) != 5:
+            raise invalid_request("Select exactly five accounts and a ranked queue.")
+        days = bounded_int(days, "days", 1, 3650)
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        self._visible(access, grant, settings, members)
+
+        def compute():
+            with self.p.database.read() as connection:
+                try:
+                    return explore(server_archive(connection, settings), members, queue=queue, days=days,
+                                   weights=weights)
+                except ValueError as error:
+                    raise invalid_request(str(error)) from None
+        return self.p._envelope(grant, _strip_identifiers(self.p._compute(access, compute)),
+                                params={"queue": queue, "days": days})
+
+
 def _strip_identifiers(value, depth=0):
     """Defence in depth: never return PUUID fields even if a desktop function adds one later."""
     if depth > 12:

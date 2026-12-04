@@ -1,15 +1,48 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 export type Row = Record<string, any>;
+type Envelope = { ok: boolean; data?: any; source?: string; at?: number; error?: { kind: string; message: string; retryAfter?: number } };
 type Bridge = {
-  request(method: string, path: string, data?: unknown): Promise<any>;
+  request(method: string, path: string, data?: unknown): Promise<Envelope>;
+  remote(method: string, path: string, data?: unknown): Promise<Envelope>;
+  connection(): Promise<Connection | null>;
+  connectionAction(action: string, args?: Row): Promise<Envelope>;
+  onConnection(listener: (state: Connection) => void): () => void;
   selectArchive(): Promise<boolean>; credential(): Promise<boolean>; exportDirectory(): Promise<string | null>;
   overlayPreview(on: boolean): Promise<boolean>; displays(): Promise<Record<string, any>[]>; overlayStatus(): Promise<Record<string, any>>;
 };
 declare global { interface Window { riftlab: Bridge } }
 
-export const api = (path: string) => window.riftlab.request("GET", path);
-export const post = (path: string, body?: unknown) => window.riftlab.request("POST", path, body);
+/** A failed request with a kind the interface can render distinctly (offline, unauthorized, unavailable …). */
+export class DataError extends Error {
+  kind: string;
+  retryAfter?: number;
+  constructor(kind: string, message: string, retryAfter?: number) { super(message); this.kind = kind; this.retryAfter = retryAfter; }
+}
+const unwrap = (envelope: Envelope) => {
+  if (envelope?.ok) return envelope.data;
+  throw new DataError(envelope?.error?.kind ?? "local", envelope?.error?.message ?? "The request failed.", envelope?.error?.retryAfter);
+};
+export const api = (path: string) => window.riftlab.request("GET", path).then(unwrap);
+export const post = (path: string, body?: unknown) => window.riftlab.request("POST", path, body).then(unwrap);
+/** Account and administration calls to the server (main process enforces a narrow allowlist). */
+export const remote = (method: string, path: string, body?: unknown) => window.riftlab.remote(method, path, body).then(unwrap);
+export const connectionAction = (action: string, args?: Row) => window.riftlab.connectionAction(action, args).then(unwrap);
+
+export type Connection = {
+  mode: "unset" | "standalone" | "connected"; status: "idle" | "connecting" | "online" | "offline" | "signed_out"; generation: number;
+  server: { origin: string; insecureLoopback: boolean; tailnet: boolean; compat: Row | null } | null;
+  user: { id: string; username: string; display_name: string; password_change_required: boolean; device_id: string } | null;
+  groups: { id: string; name: string; role: string }[]; role: string | null;
+  accounts: { id: string; riot_id: string; region: string; platform: string; ownership: string; status: string }[];
+  claims: Row[]; selection: { group: string; account: string; riotId: string; region?: string } | null;
+  lastRefresh: number | null; lastError: { kind: string; title: string; detail: string; hint?: string } | null;
+  notice: { kind: string; title: string; detail: string; hint?: string } | null;
+  reconnect: { attempt: number; at: number; of: number } | null; persistentSession: boolean; localArchive: boolean; testPin: boolean;
+};
+export const ConnectionContext = createContext<Connection | null>(null);
+export const useConnection = () => useContext(ConnectionContext);
+export const connected = (c: Connection | null) => c?.mode === "connected";
 
 export const ROLES: Row = { TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Support" };
 export const ROLE_LONG: Row = { TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Middle", BOTTOM: "Bottom (ADC)", UTILITY: "Support" };
@@ -47,6 +80,8 @@ export const nice = (key: string) => key.replaceAll("_", " ").replace(/^./, char
 /* -------------------------------------------------------------------------------------------- data access */
 
 type Entry = { data?: any; error?: string; at: number; version: number; promise?: Promise<any> };
+/** When each cached path was last loaded (shown as "last refresh" and used for stale labels). */
+export const loadedAt = (path: string) => cache.get(path)?.at;
 const cache = new Map<string, Entry>();
 const CACHE_LIMIT = 160;
 
@@ -62,11 +97,16 @@ export function invalidate(prefix = "/") {
   for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
 }
 
+/** Number of data requests in flight, exposed on <body data-pending> so window tests can wait for a settled view. */
+let inflight = 0;
+const pending = (delta: number) => { inflight += delta; document.body.dataset.pending = String(inflight); };
+
 export function fetchCached(path: string, version: number) {
   const hit = cache.get(path);
   if (hit && hit.version === version && (hit.data !== undefined || hit.promise)) return hit.promise ?? Promise.resolve(hit.data);
-  const promise = api(path).then(data => { remember(path, { data, at: Date.now(), version }); return data; },
-    error => { cache.delete(path); throw error; });
+  pending(1);
+  const promise = api(path).then(data => { pending(-1); remember(path, { data, at: Date.now(), version }); return data; },
+    error => { pending(-1); cache.delete(path); throw error; });
   remember(path, { ...(hit ?? { at: 0 }), version, promise });
   return promise;
 }
@@ -76,7 +116,7 @@ export function useData<T = Row>(path: string | null, options: { keep?: boolean 
   const version = useContext(DataVersion);
   const [local, bump] = useState(0);
   const initial = path ? cache.get(path) : undefined;
-  const [state, setState] = useState<{ data?: T; error?: string; busy: boolean; path?: string | null }>(
+  const [state, setState] = useState<{ data?: T; error?: string; kind?: string; busy: boolean; path?: string | null }>(
     { data: initial?.version === version ? initial.data : undefined, busy: !!path, path });
   const current = useRef(path);
   current.current = path;
@@ -89,7 +129,11 @@ export function useData<T = Row>(path: string | null, options: { keep?: boolean 
     if (local) cache.delete(path);
     let live = true;
     fetchCached(path, version).then(data => { if (live && current.current === path) setState({ data, busy: false, path }); })
-      .catch(error => { if (live && current.current === path) setState({ error: error.message, busy: false, path }); });
+      .catch(error => {
+        if (!live || current.current !== path) return;
+        if (error?.kind === "context_changed" || error?.kind === "cancelled") return;  // a newer context reloads this view
+        setState({ error: error.message, kind: error.kind, busy: false, path });
+      });
     return () => { live = false; };
   }, [path, version, local]);
   return { ...state, refresh: useCallback(() => bump(value => value + 1), []) };
@@ -210,9 +254,30 @@ export function Empty({ title = "Nothing to show", children, action }: { title?:
     <strong>{title}</strong>{children && <p>{children}</p>}{action}</div>;
 }
 
-export function Failure({ error, retry }: { error: string; retry?: () => void }) {
-  return <div className="failure" role="alert"><strong>Couldn’t load this view</strong><p>{error}</p>
-    {retry && <button onClick={retry}>Try again</button>}</div>;
+const STATES: Row = {
+  unavailable: ["Not available when connected", "unavailable"], offline: ["Server offline", "offline"], unreachable: ["Server unreachable", "offline"],
+  timeout: ["Server timed out", "offline"], dns: ["Server name not found", "offline"], tailscale_disconnected: ["Tailscale disconnected", "offline"],
+  tls: ["Invalid server certificate", "offline"], signed_out: ["Signed out", "unauthorized"], session_expired: ["Session expired", "unauthorized"],
+  session_revoked: ["Session ended", "unauthorized"], device_revoked: ["Device revoked", "unauthorized"], password_changed: ["Password changed", "unauthorized"],
+  account_suspended: ["Account suspended", "unauthorized"], forbidden: ["No permission", "unauthorized"], password_change_required: ["Password change required", "unauthorized"],
+  membership_removed: ["No longer a group member", "unauthorized"], not_found: ["Not available for this account", "missing"], no_data: ["No server data yet", "missing"],
+  rate_limited: ["Too many requests", "busy"], busy: ["Server busy", "busy"],
+};
+
+/** Loading, empty, unauthorized, offline and unavailable states are visibly different (class and wording). */
+export function Failure({ error, retry, kind }: { error: string; retry?: () => void; kind?: string }) {
+  const conn = useConnection();
+  const [title, family] = STATES[kind ?? ""] ?? ["Couldn’t load this view", "error"];
+  const go = (path: string) => { location.hash = "#" + path; };
+  return <div className={"failure state-" + family} role="alert" data-state={family} data-kind={kind ?? "error"}>
+    <strong>{title}</strong><p>{error}</p>
+    <div className="row-actions">
+      {family === "offline" && <button onClick={() => connectionAction("reconnect").then(() => retry?.()).catch(() => undefined)}>Reconnect</button>}
+      {family === "offline" && conn?.localArchive && <button className="ghost" onClick={() => connectionAction("standalone")}>Use standalone archive</button>}
+      {family === "unauthorized" && !["forbidden", "membership_removed", "account_suspended"].includes(kind ?? "") && <button onClick={() => go("/connect")}>Sign in</button>}
+      {family === "unavailable" && conn?.localArchive && <button className="ghost" onClick={() => connectionAction("standalone")}>Switch to standalone mode</button>}
+      {(family === "error" || family === "busy" || family === "missing") && retry && <button onClick={retry}>Try again</button>}
+    </div></div>;
 }
 
 export function Missing({ children = "Not recorded" }: { children?: React.ReactNode }) {
@@ -220,9 +285,9 @@ export function Missing({ children = "Not recorded" }: { children?: React.ReactN
 }
 
 export function Async<T>({ state, children, label, empty }: {
-  state: { data?: T; error?: string; busy: boolean; refresh(): void }; children: (data: T) => React.ReactNode; label?: string; empty?: (data: T) => boolean;
+  state: { data?: T; error?: string; kind?: string; busy: boolean; refresh(): void }; children: (data: T) => React.ReactNode; label?: string; empty?: (data: T) => boolean;
 }) {
-  if (state.error) return <Failure error={state.error} retry={state.refresh} />;
+  if (state.error) return <Failure error={state.error} kind={state.kind} retry={state.refresh} />;
   if (state.data === undefined) return <Loading label={label} />;
   if (empty?.(state.data)) return <Empty />;
   return <>{children(state.data)}</>;

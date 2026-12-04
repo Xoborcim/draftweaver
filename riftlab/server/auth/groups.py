@@ -323,8 +323,11 @@ class GroupService:
             if row["withheld"] and not admin:
                 continue
             ownership = "verified" if row["id"] in owners else "claimed" if claims.get(row["id"]) else "unclaimed"
+            # "verified" here is a group administrator's approval, never proof from Riot (no Riot sign-in exists
+            # yet). "verification" says how ownership was established so clients can never present one as the other.
             entry = {"id": row["public_id"], "riot_id": row["riot_id"], "region": row["region"],
                      "platform": row["platform"], "status": row["status"], "ownership": ownership,
+                     "verification": "admin_approved" if ownership == "verified" else None,
                      "owner": owners.get(row["id"])}
             if admin:
                 entry["withheld"] = bool(row["withheld"])
@@ -432,6 +435,7 @@ class GroupService:
                                       .order_by(links.c.created_at.desc())).mappings().all()
         return [{"id": row["public_id"], "account": row["account"], "riot_id": row["riot_id"], "region": row["region"],
                  "group": row["group"], "status": row["status"], "main": bool(row["is_main"]),
+                 "verification": "admin_approved" if row["status"] == "verified" else None,
                  "created_at": _iso(row["created_at"]), "verified_at": _iso(row["verified_at"]),
                  "ended_at": _iso(row["ended_at"]), "end_reason": row["end_reason"]} for row in rows]
 

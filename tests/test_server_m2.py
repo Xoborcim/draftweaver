@@ -205,7 +205,7 @@ def test_api_serves_archive_and_analytics_only_to_authenticated_callers(database
                        secrets_dir=Path(tempfile.mkdtemp()), data_dir=Path(tempfile.gettempdir()))
     app = create_server_app(cfg, database, pepper="p" * 40)
     public = {("GET", "/v1/health"), ("GET", "/v1/ready"), ("POST", "/v1/auth/login"), ("POST", "/v1/auth/register"),
-              ("POST", "/v1/auth/refresh")}
+              ("POST", "/v1/auth/refresh"), ("GET", "/v1/compat")}  # compat: public version handshake (M4)
     seen = set()
     with TestClient(app) as client:
         for route in _all_routes(app):

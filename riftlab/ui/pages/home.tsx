@@ -221,7 +221,7 @@ export function SyncPage({ sync }: { sync: Row | undefined }) {
 /* ------------------------------------------------------------------------------------------------ settings */
 
 export function SettingsPage() {
-  const data = useData<Row>("/settings");
+  const data = useData<Row>("/settings?scope=local");  // local preferences and archive, in both modes
   const assets = useData<Row>("/assets/status");
   const workspace = useWorkspace();
   const toast = useToast();

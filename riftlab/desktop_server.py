@@ -815,7 +815,8 @@ def main():
     parser.add_argument("--database", type=Path)
     parser.add_argument("--state-dir", type=Path, required=True)
     args = parser.parse_args()
-    settings = load_settings(Path("riftlab.toml"), args.database)
+    # RIFTLAB_CONFIG lets isolated test runs use a synthetic configuration instead of the project riftlab.toml.
+    settings = load_settings(Path(os.environ.get("RIFTLAB_CONFIG") or "riftlab.toml"), args.database)
     app = create_desktop_app(settings, os.environ.pop("RIFTLAB_DESKTOP_SECRET", ""),
                              args.state_dir / "training.sqlite3", state_dir=args.state_dir, warm=True)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:

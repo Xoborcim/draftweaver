@@ -46,6 +46,16 @@ def clean_label(value, *, field, maximum=48, required=True):
     return value
 
 
+REFRESH_REASONS = ("session_expired", "session_revoked", "device_revoked", "password_changed", "refresh_replay",
+                   "account_suspended")
+
+
+def _ended(reason):
+    """``invalid_token`` with a reason for the holder of the refresh token (see ``refresh``)."""
+    assert reason in REFRESH_REASONS
+    return AuthError(401, "invalid_token", "The token is invalid or expired.", reason=reason)
+
+
 def rate_limited(error: RateLimited):
     return AuthError(429, "rate_limited", "Too many attempts. Try again later.", retry_after=error.retry_after)
 
@@ -273,13 +283,21 @@ class AuthService:
                 select(s, d.c.revoked_at.label("device_revoked"), u.c.status.label("user_status"))
                 .select_from(s.join(d, d.c.id == s.c.device_id).join(u, u.c.id == s.c.user_id))
                 .where(s.c.refresh_hash == self.digester.digest("refresh", refresh_token))).mappings().first()
-            if row is None or row["revoked_at"] is not None or row["device_revoked"] is not None \
-                    or row["user_status"] != "active":
+            # A reason goes only to a caller that presented this exact refresh token (it held the session), so the
+            # desktop can explain what happened. Unknown tokens get the generic answer.
+            if row is None:
                 raise invalid_token()
+            if row["user_status"] != "active":
+                raise _ended("account_suspended")
+            if row["device_revoked"] is not None:
+                raise _ended("device_revoked")
+            if row["revoked_at"] is not None:
+                raise _ended({"password_changed": "password_changed", "refresh_replay": "refresh_replay",
+                              "operator_reset": "password_changed"}.get(row["revoke_reason"], "session_revoked"))
             if row["rotated_at"] is not None:
                 replayed = row
             elif aware(row["refresh_expires_at"]) <= now or aware(row["family_expires_at"]) <= now:
-                raise invalid_token()
+                raise _ended("session_expired")
             else:
                 claimed = connection.execute(update(s).where(s.c.id == row["id"], s.c.rotated_at.is_(None),
                                                              s.c.revoked_at.is_(None)).values(rotated_at=now)).rowcount
@@ -296,7 +314,7 @@ class AuthService:
                                .values(revoked_at=utcnow(), revoke_reason="refresh_replay"))
             audit.record(connection, "session.refresh_replay", "denied", actor=replayed["user_id"],
                          target_kind="session", target_ref=replayed["family_id"], client_ref=client.ref)
-        raise invalid_token()
+        raise _ended("refresh_replay")
 
     def logout(self, principal: Principal, client: Client):
         s = schema.auth_sessions

@@ -2,8 +2,11 @@ import React, { FormEvent, useEffect, useMemo, useState } from "react";
 import { ChampIcon, ChampName, RoleIcon, champLabel } from "../assets";
 import {
   Async, Column, DataTable, Empty, Info, Missing, Panel, Row, ROLES, Sample, Segmented, Stat, Tabs, cls, dateText, nice, num, pct, post,
-  signed, useData, useToast, invalidate,
+  signed, useData, useToast, invalidate, connected, useConnection,
 } from "../core";
+
+/** Local-archive actions (indexing, exports, Riot lookups, role edits) only exist in standalone mode. */
+const LOCAL_ONLY = "Uses your local archive — available in standalone mode.";
 import { Link, routes, useCrumbs, useRouter } from "../router";
 
 const SERVER_ROUTES: Row = { NA1: "americas", BR1: "americas", LA1: "americas", LA2: "americas", EUW1: "europe", EUN1: "europe", TR1: "europe",
@@ -38,15 +41,17 @@ export function DuoPage() {
   const res = useData<Row>(`/duo?queue=${queue}&recent=${recent}&min_games=${minimum}`, { keep: true });
   useCrumbs([{ label: "Duo Lab" }], []);
   const selected = res.data?.partners.find((r: Row) => r.partner_id === partnerId);
+  const isConnected = connected(useConnection());
   return <div className="page">
     <div className="toolbar">
       <Segmented label="Queue" value={queue} onChange={v => setParams({ queue: v, partner: null })} options={[["420", "Solo/Duo"], ["440", "Flex"]]} />
       <Segmented label="Period" value={recent ? "recent" : "history"} onChange={v => setParams({ period: v === "history" ? "history" : null })} options={[["recent", "Last 90 days"], ["history", "All history"]]} />
       <label className="field">Minimum games <select value={minimum} onChange={e => setParams({ min: e.target.value })}>{[1, 3, 5, 10, 20].map(v => <option key={v}>{v}</option>)}</select></label>
       <span className="grow" />
+      {isConnected ? <small className="fine">{LOCAL_ONLY.replace("Uses", "Teammate indexing and exports use")}</small> : <>
       <button className="ghost" onClick={() => { toast("Indexing archived teammates…"); post("/duo/discover").then(() => { toast("Teammate index updated."); invalidate("/duo"); res.refresh(); }).catch(e => toast(e.message)); }}>Refresh teammate index</button>
       <label className="check"><input type="checkbox" checked={anonymize} onChange={e => setAnonymize(e.target.checked)} /> Anonymize</label>
-      <button className="ghost" onClick={() => chooseExport("/duo/export", { queue: +queue, recent, min_games: +minimum, anonymize }, toast)}>Export view</button>
+      <button className="ghost" onClick={() => chooseExport("/duo/export", { queue: +queue, recent, min_games: +minimum, anonymize }, toast)}>Export view</button></>}
     </div>
     <Async state={res} label="Analyzing shared matches…">{d => <div className="grid-main">
       <div className="col">
@@ -176,6 +181,7 @@ export function TeamPage() {
 
 function RolePreferences({ member, onSaved }: { member?: Row; onSaved(): void }) {
   const [state, setState] = useState<Row>({});
+  const isConnected = connected(useConnection());
   const toast = useToast();
   useEffect(() => { if (member) setState(Object.fromEntries(ROLE_ORDER.map(r => [r, member.role_locks?.includes(r) ? "lock" : member.excluded_roles?.includes(r) ? "exclude" : member.preferred_roles?.includes(r) ? "prefer" : ""]))); }, [member?.member_id]);
   if (!member) return null;
@@ -185,7 +191,8 @@ function RolePreferences({ member, onSaved }: { member?: Row; onSaved(): void })
   return <div className="role-prefs"><h3>Role preferences · {member.riot_id.split("#")[0]}<Info>Locks force the role in the configuration explorer; excluded roles are never assigned; preferred roles feed the preference component.</Info></h3>
     <div className="pref-grid">{ROLE_ORDER.map(r => <div key={r} className="pref"><RoleIcon role={r} />
       <Segmented label={ROLES[r] + " preference"} value={state[r] ?? ""} onChange={v => setState({ ...state, [r]: v })} options={[["", "Neutral"], ["prefer", "Prefer"], ["lock", "Lock"], ["exclude", "Exclude"]]} /></div>)}</div>
-    <button onClick={save}>Save role preferences</button></div>;
+    {isConnected ? <p className="fine">Role preferences are stored in your local archive. Try changes here for the configuration explorer; saving them is available in standalone mode.</p>
+      : <button onClick={save}>Save role preferences</button>}</div>;
 }
 
 function Groups({ people, queue, days }: { people: Row[]; queue: string; days: string }) {
@@ -235,10 +242,18 @@ function Explorer({ people, queue, days }: { people: Row[]; queue: string; days:
 function Friends({ people, catalog, queue, days }: { people: Row[]; catalog: Row; queue: string; days: string }) {
   const [riot, setRiot] = useState(""), [platform, setPlatform] = useState("NA1"), [anonymize, setAnonymize] = useState(false);
   const toast = useToast();
+  const isConnected = connected(useConnection());
   const register = (event: FormEvent) => {
     event.preventDefault(); toast("Resolving Riot account…");
     post("/team", { riot_id: riot, platform, region: SERVER_ROUTES[platform] }).then(r => { toast(r.riot_id + " registered."); setRiot(""); invalidate("/team"); catalog.refresh(); }).catch(e => toast(e.message));
   };
+  if (isConnected) return <Panel title="Tracked accounts in this group">
+    <p className="fine">Tracked accounts are managed by your group administrator (Administration → Tracked accounts). Syncing, exports and rank
+      refreshes run on the server or in standalone mode; this PC never calls the Riot API while connected.</p>
+    <DataTable rows={people} columns={[
+      { key: "a", label: "Account", render: (p: Row) => <b>{p.riot_id}</b> },
+      { key: "r", label: "Official rank observation", render: (p: Row) => p.official_ranks?.length ? p.official_ranks.map((r: Row) => `${r.queue_id === 420 ? "Solo" : "Flex"} ${r.tier} ${r.division} · ${dateText(r.observed_at_ms)}`).join(", ") : <Missing>Unavailable</Missing> }]} />
+  </Panel>;
   return <Panel title="Tracked friends" actions={<><label className="check"><input type="checkbox" checked={anonymize} onChange={e => setAnonymize(e.target.checked)} /> Anonymize</label>
     <button className="ghost" onClick={() => chooseExport("/team/export", { queue: +queue, days: days ? +days : null, anonymize }, toast)}>Export roles and groups</button></>}>
     <form onSubmit={register} className="inline-form"><input value={riot} onChange={e => setRiot(e.target.value)} placeholder="Game name#Tag" required aria-label="Riot ID" />

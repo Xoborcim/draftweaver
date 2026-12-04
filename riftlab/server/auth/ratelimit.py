@@ -21,7 +21,7 @@ LIMITS = {  # bucket: (allowed events, window seconds)
     "register_client": (10, 3600),
     "refresh_client": (60, 60),
     "api_user": (240, 60),
-    "analytics_user": (30, 60),
+    "analytics_user": (120, 60),  # M4: one desktop screen makes 2-5 computations; CPU is bounded by the semaphore
 }
 
 

@@ -1,6 +1,6 @@
 {
   "name": "riftlab-desktop",
-  "version": "0.2.0",
+  "version": "0.8.0",
   "private": true,
   "main": "dist/main.cjs",
   "scripts": {"build": "node desktop-build.cjs", "start": "electron ."},

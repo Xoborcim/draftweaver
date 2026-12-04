@@ -143,6 +143,13 @@ def main(argv=None):
     m3.add_argument("--base-url", default="http://api:8443")
     m3.add_argument("--report", type=Path)
     m3.add_argument("--users", type=int, default=6, help="Concurrent synthetic users for the performance sample")
+    fixture = commands.add_parser("m4-desktop-fixture", help="Create a synthetic user and group for desktop tests (staging only)")
+    fixture.add_argument("--base-url", default="http://api:8443")
+    cleanup = commands.add_parser("m4-desktop-cleanup", help="Disable an m4d… desktop fixture user")
+    cleanup.add_argument("username")
+    m4 = commands.add_parser("m4-check", help="Run the M4 connected-desktop API checks (synthetic identities)")
+    m4.add_argument("--base-url", default="http://api:8443")
+    m4.add_argument("--report", type=Path)
     args = parser.parse_args(argv)
 
     import os
@@ -376,6 +383,22 @@ def main(argv=None):
         if args.command == "m3-check":
             from riftlab.server import m3check
             report = m3check.run(database, args.base_url, users=args.users)
+            text_ = json.dumps(report, indent=1, default=str)
+            if args.report:
+                args.report.write_text(text_, encoding="utf-8")
+            print(text_)
+            return 0 if report["ok"] else 1
+        if args.command == "m4-desktop-fixture":
+            from riftlab.server import m4check
+            print(json.dumps(m4check.desktop_fixture(database, args.base_url)))
+            return 0
+        if args.command == "m4-desktop-cleanup":
+            from riftlab.server import m4check
+            print(json.dumps(m4check.desktop_cleanup(database, args.username)))
+            return 0
+        if args.command == "m4-check":
+            from riftlab.server import m4check
+            report = m4check.run(database, args.base_url)
             text_ = json.dumps(report, indent=1, default=str)
             if args.report:
                 args.report.write_text(text_, encoding="utf-8")

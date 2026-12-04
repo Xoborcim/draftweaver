@@ -99,9 +99,9 @@ export function RouterProvider({ children, scroller }: { children: React.ReactNo
 
 function location_hash() { return window.location.hash || "#/overview"; }
 
-export function Link({ to, children, className, title, onClick }: { to: string; children: React.ReactNode; className?: string; title?: string; onClick?(event: React.MouseEvent): void }) {
+export function Link({ to, children, className, title, onClick, ...data }: { to: string; children: React.ReactNode; className?: string; title?: string; onClick?(event: React.MouseEvent): void; [data: `data-${string}`]: string | undefined }) {
   const { go } = useRouter();
-  return <a href={"#" + to} className={className} title={title} onClick={event => {
+  return <a href={"#" + to} className={className} title={title} {...data} onClick={event => {
     event.stopPropagation();
     onClick?.(event);
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey) return;

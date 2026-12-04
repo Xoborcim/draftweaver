@@ -615,3 +615,49 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 12.5px; marg
   .bench { grid-template-columns: 1fr 52px 1fr; } .bench small { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---------------------------------------------------------------------------------- connected desktop (M4) */
+.conn-badge { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--text-2); padding: 4px 10px; border: 1px solid var(--line); border-radius: 20px; max-width: 420px; overflow: hidden; white-space: nowrap; }
+.conn-badge:hover { text-decoration: none; background: var(--hover); }
+.conn-badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.conn-badge .conn-source { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.conn-badge .conn-refresh { color: var(--faint); }
+.conn-badge .conn-refresh.stale { color: var(--gold); }
+.conn-badge.conn-online i { background: var(--accent); }
+.conn-badge.conn-standalone i { background: var(--win); }
+.conn-badge.conn-connecting i { background: var(--gold); animation: pulse 1.2s infinite; }
+.conn-badge.conn-offline { border-color: #5b2e33; } .conn-badge.conn-offline i { background: var(--loss); }
+.conn-badge.conn-signed_out i, .conn-badge.conn-unset i { background: var(--gold); }
+.conn-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 16px; font-size: 12.5px; border-bottom: 1px solid var(--line); color: var(--text-2); }
+.conn-banner strong { color: var(--text); }
+.conn-banner.offline { background: #e0605e14; border-color: #5b2e33; }
+.conn-banner.warn { background: #d8b5631a; border-color: #6b5a3055; color: var(--text-2); }
+.conn-banner.info { background: var(--accent-soft); }
+.page .conn-banner { border: 1px solid var(--line); border-radius: var(--radius); }
+.context-select { display: grid; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); min-width: 0; }
+.context-select .who { display: flex; align-items: center; gap: 9px; color: inherit; min-width: 0; }
+.context-select .who:hover { text-decoration: none; }
+.context-select .who strong { display: block; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.context-select .who small { display: block; color: var(--muted); font-size: 11px; }
+.context-select .field { display: grid; gap: 3px; font-size: 11px; color: var(--muted); }
+.context-select select { width: 100%; min-height: 28px; font-size: 12px; }
+/* Distinct state families: offline, unauthorized, unavailable, missing, busy, error */
+.failure.state-offline { border-color: #5b2e33; background: #e0605e0d; }
+.failure.state-unauthorized { border-color: #6b5a30; background: #d8b5630d; } .failure.state-unauthorized strong { color: var(--gold); }
+.failure.state-unavailable { border-color: var(--line-2); background: #4e9fd60d; border-style: dashed; } .failure.state-unavailable strong { color: var(--win); }
+.failure.state-missing { border-color: var(--line-2); background: #ffffff05; } .failure.state-missing strong { color: var(--text-2); }
+.failure.state-busy { border-color: #6b5a30; background: #ffffff05; } .failure.state-busy strong { color: var(--gold); }
+.failure p { margin: 0; color: var(--text-2); }
+.stack { display: grid; gap: 10px; }
+.field.block { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.field.block input, .field.block select { width: 100%; max-width: 440px; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; padding-left: 0; }
+dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; color: var(--text); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.test-result { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.test-result.ok { background: #5cc28a12; border: 1px solid #2f6b4a; }
+.diagnosis { margin-top: 10px; }
+code.secret { font-family: Consolas, monospace; background: var(--surface-3); padding: 2px 8px; border-radius: 4px; user-select: all; }
+.setup-intro { max-width: 760px; } .setup-intro h1 { margin: 0 0 6px; font-size: 22px; } .setup-intro p { color: var(--text-2); line-height: 1.55; }
+button.danger, .ghost.danger { color: #f0a3a1; }
+.warn-text { color: var(--gold); }
+.row-actions.tight { margin-top: 0; gap: 4px; flex-wrap: nowrap; }

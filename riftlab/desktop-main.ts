@@ -1,10 +1,18 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, screen } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, protocol, safeStorage, screen, session as electronSession } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname, networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { anchorFromBounds, overlayBounds as placeOverlay } from "./overlay-geometry";
+import { ConnectionManager } from "./desktop/connection";
+import { RemoteError, tailscaleInterfaceUp } from "./desktop/diagnostics";
+import type { FetchLike } from "./desktop/remote";
+import { SessionVault } from "./desktop/vault";
+import { pinVerdict } from "./desktop/pin";
+import { runConnectedE2E } from "./desktop/e2e";
+import { dataRequestAllowed, remoteAllowed } from "./desktop/allowlist";
 
 const project = process.env.RIFTLAB_PROJECT || resolve(__dirname, "..", "..");
 const python = join(project, ".venv", "Scripts", "python.exe");
@@ -93,7 +101,107 @@ async function request(method: string, path: string, data?: unknown) {
   return body;
 }
 
-ipcMain.handle("riftlab:request", (event, method, path, body) => { trusted(event); return request(method, path, body); });
+/* ------------------------------------------------------------------------------------------ connected mode
+ * The main process owns the server connection. Tokens never reach the renderer: it sees connection state, data in
+ * the standalone shapes, and (for account and administration screens) the server's JSON responses. */
+let connection: ConnectionManager | undefined;
+
+// Remote traffic uses its own network session: no shared cookies or cache with the windows, Chromium certificate
+// verification against the Windows trust store, redirects refused. The only exception is an explicit test-mode pin
+// (RIFTLAB_TEST_MODE=1 plus the SHA-256 fingerprint of one test certificate), which the interface announces.
+const testPin = process.env.RIFTLAB_TEST_MODE === "1" && /^sha256\/[A-Za-z0-9+/=]{40,}$/.test(process.env.RIFTLAB_TEST_TRUSTED_CERT ?? "")
+  ? process.env.RIFTLAB_TEST_TRUSTED_CERT! : null;
+
+function remoteFetch(): FetchLike {
+  const remote = electronSession.fromPartition("riftlab-remote", { cache: false });
+  // The pin replaces only the certificate authority for that one certificate; validity dates and the host name are
+  // still checked (desktop/pin.ts). Every other certificate gets Chromium's own verdict.
+  if (testPin) remote.setCertificateVerifyProc((request, done) => done(pinVerdict(request, testPin)));
+  return async (url, init) => {
+    const response = await remote.fetch(url, { method: init.method, headers: init.headers, body: init.body, signal: init.signal,
+      redirect: "error", cache: "no-store", credentials: "omit" } as any);
+    return { status: response.status, headers: response.headers, text: () => response.text() };
+  };
+}
+
+function setupConnection() {
+  const fetcher = remoteFetch();
+  connection = new ConnectionManager({
+    configPath: join(app.getPath("userData"), "connection.json"),
+    vault: new SessionVault(join(app.getPath("userData"), "credentials"), {
+      available: () => safeStorage.isEncryptionAvailable(),
+      encrypt: plain => safeStorage.encryptString(plain),
+      decrypt: data => safeStorage.decryptString(data),
+    }),
+    fetchFor: () => fetcher,
+    local: (method, path, body) => request(method, path, body),
+    tailscaleUp: () => tailscaleInterfaceUp(networkInterfaces() as any),
+    device: () => ({ label: ("RiftLab desktop · " + hostname()).slice(0, 48),
+      platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux" }),
+    localArchive: async () => Boolean((await request("GET", "/settings")).found),
+    onChange: state => { if (main && !main.isDestroyed()) main.webContents.send("riftlab:connection", state); },
+    testPin: Boolean(testPin),
+  });
+  return connection.init();
+}
+
+const failure = (error: unknown) => {
+  const kind = error instanceof RemoteError ? error.kind : "local";
+  const message = error instanceof Error ? error.message : "The request failed.";
+  return { ok: false, error: { kind, message: message.slice(0, 400), retryAfter: error instanceof RemoteError ? error.extra.retryAfter : undefined } };
+};
+
+ipcMain.handle("riftlab:request", async (event, method, path, body) => {
+  trusted(event);
+  if (!dataRequestAllowed(method, path)) {
+    return failure(new Error("Invalid request."));
+  }
+  try {
+    const result = connection ? await connection.data(method, path, body) : { data: await request(method, path, body), source: "local" };
+    return { ok: true, ...result };
+  } catch (error) { return failure(error); }
+});
+
+ipcMain.handle("riftlab:remote", async (event, method, path, body) => {
+  trusted(event);
+  if (!connection || !remoteAllowed(method, path)) {
+    return failure(new RemoteError("forbidden", "This server request is not available in the desktop."));
+  }
+  try {
+    const data = await connection.api(method, path, body);
+    if (method !== "GET") await connection.refreshIdentity();
+    return { ok: true, data };
+  } catch (error) { return failure(error); }
+});
+
+ipcMain.handle("riftlab:connection", event => { trusted(event); return connection?.state() ?? null; });
+
+const text = (value: unknown, max: number) => {
+  if (typeof value !== "string" || value.length > max) throw new RemoteError("invalid_request", "Invalid input.");
+  return value;
+};
+ipcMain.handle("riftlab:connection-action", async (event, action: string, args: any = {}) => {
+  trusted(event);
+  if (!connection) return failure(new Error("Starting up."));
+  try {
+    switch (action) {
+      case "test": return { ok: true, data: await connection.testServer(text(args.address, 255), Boolean(args.allowLoopbackHttp)) };
+      case "server": return { ok: true, data: await connection.setServer(text(args.address, 255), Boolean(args.allowLoopbackHttp)) };
+      case "login": return { ok: true, data: await connection.login(text(args.username, 64), text(args.password, 128)) };
+      case "register": return { ok: true, data: await connection.register(text(args.invitation, 80), text(args.username, 64),
+        text(args.displayName, 48), text(args.password, 128)) };
+      case "password": return { ok: true, data: await connection.changePassword(text(args.current, 128), text(args.next, 128)) };
+      case "logout": return { ok: true, data: await connection.logout() };
+      case "standalone": return { ok: true, data: await connection.useStandalone() };
+      case "connected": return { ok: true, data: await connection.useConnected() };
+      case "select": return { ok: true, data: await connection.select(text(args.group, 48), args.account ? text(args.account, 48) : undefined) };
+      case "reconnect": return { ok: true, data: await connection.reconnect() };
+      case "refresh": return { ok: true, data: await connection.refreshIdentity() };
+      default: return failure(new RemoteError("invalid_request", "Unknown action."));
+    }
+  } catch (error) { return failure(error); }
+});
+
 ipcMain.handle("riftlab:credential", event => {
   trusted(event);
   return new Promise((done, fail) => {
@@ -238,6 +346,7 @@ app.whenReady().then(async () => {
   try {
     protocol.handle("rlasset", request => assetResponse(request.url));
     await startBackend();
+    await setupConnection();
     main = new BrowserWindow({
       width: 1470, height: 960, minWidth: 950, minHeight: 650, backgroundColor: "#0b0f14", title: "RiftLab",
       autoHideMenuBar: true,
@@ -249,6 +358,12 @@ app.whenReady().then(async () => {
     await main.loadFile(join(__dirname, "index.html"));
     pollOverlay();
     if (process.env.RIFTLAB_SMOKE_DIR) await smoke(main, process.env.RIFTLAB_SMOKE_DIR);
+    if (process.env.RIFTLAB_TEST_MODE === "1" && process.env.RIFTLAB_E2E_PLAN) {
+      await runConnectedE2E({ window: main, connection: connection!, plan: process.env.RIFTLAB_E2E_PLAN, local: request,
+        overlayStatus: () => ({ exists: Boolean(overlay && !overlay.isDestroyed()) }), stopBackend: () => child?.kill(),
+        startBackend, metrics: () => app.getAppMetrics() });
+      app.quit();
+    }
   } catch (error) {
     dialog.showErrorBox("Unable to open RiftLab", error instanceof Error ? error.message : "Could not start RiftLab.");
     app.quit();

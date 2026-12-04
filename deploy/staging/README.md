@@ -1,4 +1,4 @@
-# Draftweaver/RiftLab staging deployment (homelab) — 0.7.0.dev1 (M3)
+# Draftweaver/RiftLab staging deployment (homelab) — 0.8.0.dev1 (M4)
 
 Target: Dell Precision M4600, Debian 13, i7-2620M (2 cores / 4 threads), 7.6 GiB RAM, Docker 26.1.5, Compose 2.26.1.
 Staging lives in `/srv/services/draftweaver/staging` and listens on `127.0.0.1:8773` only.
@@ -11,9 +11,12 @@ possible. Nothing here creates the production environment, changes Tailscale or 
 
 * M1 (tag `v0.5.0-m1`) and M2 (0.6.0.dev3, tag `v0.6.0-m2`, 62/62 smoke checks, recovery drill and stability
   observation; `docs/selfhosted/10-m2-acceptance.md`) passed on the homelab.
-* 0.7.0.dev1 (M3: authentication, authorization, friend groups) passed homelab staging acceptance on 2026-12-04:
-  125/125 smoke checks, recovery drill with auth state, stability observation (`docs/selfhosted/13-m3-acceptance.md`).
-  M4 stays blocked until the operator confirms.
+* 0.7.0.dev1 (M3: authentication, authorization, friend groups, tag `v0.7.0-m3`) passed homelab staging acceptance on
+  2026-12-04: 125/125 smoke checks, recovery drill with auth state, stability observation
+  (`docs/selfhosted/13-m3-acceptance.md`).
+* **0.8.0.dev1 (M4: connected desktop) is in homelab staging acceptance** (`docs/selfhosted/14-m4-design.md`,
+  `docs/selfhosted/15-m4-acceptance.md`). The smoke test keeps the 125 M3 checks and adds the `m4-check` section.
+  M5 stays blocked until M4 is accepted.
 
 ## What is new in 0.7.0 (M3)
 
