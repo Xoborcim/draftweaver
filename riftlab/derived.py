@@ -21,7 +21,7 @@ import time
 from riftlab.match_detail import match_detail, player_key
 
 
-DERIVATION_VERSION = 3
+DERIVATION_VERSION = 4  # 4: per-player contribution metrics (contribution.match_rows)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS match_summary (
@@ -69,6 +69,9 @@ def owner_fingerprints(archive):
         "WHERE d.puuid=? AND d.region=?", (account["puuid"], account["region"]),
     )
     return account, {row["match_id"]: f"v{DERIVATION_VERSION}:{row['detail']}:{row['timeline'] or '-'}" for row in rows}
+
+
+from riftlab.contribution import match_rows  # noqa: E402
 
 
 def _facts(view):
@@ -121,7 +124,7 @@ def summarize_view(view, tracked_keys=frozenset()):
                "teammates": [compact(player) for player in participants if own and not player["is_self"]
                              and player["team_id"] == own["team_id"]],
                "enemies": [compact(player) for player in participants if own and player["team_id"] != own["team_id"]],
-               "facts": _facts(view)}
+               "facts": _facts(view), "contribution": match_rows(view)}
     if own:
         for key in ("participant_id", "team_id", "side", "champion_id", "champion_name", "role", "kills", "deaths",
                     "assists", "kda", "cs", "lane_cs", "jungle_cs", "cs_min", "level", "gold", "damage_to_champions",

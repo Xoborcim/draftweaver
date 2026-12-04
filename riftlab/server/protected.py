@@ -283,6 +283,7 @@ class DesktopViews:
     def __init__(self, protected: ProtectedAnalytics):
         self.p = protected
         self._derive_lock = threading.Lock()
+        self._contribution_cache: dict = {}  # account -> validation result for the current reference size
 
     def _derived(self, access, grant, settings):
         def compute():
@@ -392,6 +393,19 @@ class DesktopViews:
         summaries, _, derived = self._derived(access, grant, settings)
         data = insights.insights(summaries, role=checked.get("role"), queue=checked.get("queue"))
         return self.p._envelope(grant, _strip_identifiers(data), params=checked, derived=derived)
+
+    def contribution(self, access, group_ref, account_ref, match_id):
+        """Per-player contribution for one match of this account, relative to its other stored matches."""
+        from riftlab import contribution
+        if not isinstance(match_id, str) or not MATCH_ID.match(match_id):
+            raise not_found()
+        grant, settings = self.p._grant(access, group_ref, account_ref)
+        summaries, _, derived = self._derived(access, grant, settings)
+        if not any(row["match_id"] == match_id for row in summaries):
+            raise not_found()
+        cache = self._contribution_cache.setdefault(grant.id, {})
+        data = contribution.contribution_view(match_id, summaries, validation_cache=cache)
+        return self.p._envelope(grant, _strip_identifiers(data), derived=derived)
 
     def sessions(self, access, group_ref, account_ref, *, ranked=True):
         from riftlab import profiles

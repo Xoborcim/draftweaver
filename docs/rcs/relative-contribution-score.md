@@ -1,4 +1,4 @@
-# Relative Contribution Score (RCS) — design (experimental, not implemented)
+# Relative Contribution Score (RCS) — design and v1 implementation (`riftlab/contribution.py`, method `rcs-1`)
 
 Status: design only, methodology `rcs-0.1-draft`. Scheduled after M3 (authorization) and after central analytics and
 population-data interfaces exist. Nothing here expands M2; M2 only guarantees that the data RCS needs is preserved.
@@ -164,3 +164,40 @@ version):
   population collection without approval.
 * To be described in the Riot product registration as an experimental, private, post-game reflection feature, with
   this document's limitations.
+
+
+## 10. Implementation `rcs-1` (2026-12-04) and validation record
+
+Implemented in `riftlab/contribution.py`; raw metrics for all ten players are stored in each match summary
+(`derived.DERIVATION_VERSION` 4) and scored on request against every *other* stored match of the viewed account.
+Shown in Match Explorer → Overview → "Team contribution" (desktop standalone and connected:
+`GET /v1/groups/{g}/accounts/{a}/views/matches/{id}/contribution`). Tests: `tests/test_contribution.py`.
+
+Simplifications against sections 3–4, stated so they are not mistaken for the full design:
+
+* Cohorts are role × match outcome (falling back to role) within the account's stored matches; no champion,
+  archetype, patch-window or duration-band levels yet. Minimum 50 rows; under 200 rows a component is marked "~".
+* "Role execution" is implemented as **Vision and map control** (vision score, wards cleared, control wards per
+  minute) for every role; role-specific execution metrics are not yet separated.
+* No bootstrap intervals: each figure shows its cohort size, and small cohorts are labelled provisional.
+* Survival uses deaths per 10 minutes and share of time dead (no "death without trade" measure yet).
+
+The composite is computed only with at least four components covering at least 60% of the weight, and **shown only
+when `validate()` passes on the same account's data**; otherwise the UI shows the components alone and names the
+failed checks.
+
+### Validation on the owner's archive (isolated read-only copy, 2026-12-04)
+
+546 matches, 319 eligible (Summoner's Rift, at least 15 minutes, ten known roles), 3,190 player rows; every row had
+at least 85% weight coverage.
+
+| Check | Rule | Result |
+| --- | --- | --- |
+| Weight sensitivity | mean Kendall τ ≥ 0.8 under ±5-point changes of each weight | **0.951** — pass |
+| Constructed cases | impactful support > farm-heavy low-impact carry; low-death, low-participation player ≤ 50 | support 65.6 vs carry 27.1; passive 38.0 — pass |
+| Role bias | five role means within 8 points | 0.41 — pass *by construction* (within-role percentiles) |
+| Outcome bias | winners vs losers within 8 points | 0.01 — pass *by construction* (within-outcome percentiles) |
+
+The role and outcome checks confirm the implementation, not the model. **Not yet done:** held-out evaluation over
+time (section 6) and the owner's face-validity review against replays. Until both are recorded, the composite is
+labelled provisional in this document and the UI says what it is not (rating, rank, prediction, causal impact).

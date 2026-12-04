@@ -414,6 +414,15 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
                              "older": rows[index + 1]["match_id"] if index is not None and index + 1 < len(rows) else None}
         return view
 
+    contribution_validation: dict = {}
+
+    @app.get("/matches/{match_id}/contribution")
+    def contribution_route(match_id: str):
+        from riftlab import contribution
+        with read_archive() as archive:
+            _, rows = owner_summaries(archive)
+        return contribution.contribution_view(match_id, rows, validation_cache=contribution_validation)
+
     @app.get("/champions/{champion}")
     def champion_view(champion: str, role: str | None = None, queue: int | None = None, patch: str | None = None,
                       since_ms: int | None = None, until_ms: int | None = None):

@@ -105,6 +105,8 @@ export async function remoteProvider(request: Request, context: Context): Promis
     view.bookmarked = (workspace.bookmarks ?? []).some((row: any) => row.match_id === view.match?.match_id || row.match_id === decodeURIComponent(matchRoute[1]));
     return view;
   }
+  const contributionRoute = route.match(/^\/matches\/([^/]+)\/contribution$/);
+  if (method === "GET" && contributionRoute) return data(views + "/matches/" + encodeURIComponent(decodeURIComponent(contributionRoute[1])) + "/contribution");
   const champion = route.match(/^\/champions\/([^/]+)$/);
   if (method === "GET" && champion) {
     const result = await data(views + "/champions/" + encodeURIComponent(decodeURIComponent(champion[1])) + pick(search, FILTERS));

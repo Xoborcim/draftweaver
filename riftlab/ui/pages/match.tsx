@@ -1,3 +1,4 @@
+import { ContributionPanel } from "../contribution";
 import React, { useEffect, useMemo, useState } from "react";
 import { AbilityIcon, ChampIcon, ChampName, ItemIcon, Items, RoleIcon, RuneIcon, SpellIcon, Splash, champLabel, useMeta } from "../assets";
 import { LineChart, Versus } from "../charts";
@@ -137,6 +138,7 @@ function Overview({ view, meta }: { view: Row; meta?: Row }) {
       <Panel title="Compared with your history" info={coaching ? `Percentile among ${coaching.cohort_n} comparable games (${coaching.basis}).` : undefined}>
         {coaching ? <div className="bench-list">{coaching.benchmarks.map((b: Row) => <Benchmark key={b.metric} row={b} />)}</div> : <Missing>No comparable history.</Missing>}
       </Panel>
+      <ContributionPanel view={view} />
     </div>
     <div className="col side">
       {view.teams.length > 0 && <Panel title="Teams">
