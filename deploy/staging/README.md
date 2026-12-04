@@ -14,8 +14,7 @@ production environment, and no production backup is scheduled.
 * 0.6.0.dev2 run 2026-12-04: 61 passed, 1 failed (worker import found matches whose rows came from a superseded
   raw version); fixed in 0.6.0.dev3.
 * **0.6.0.dev3 (M2) passed homelab acceptance on 2026-12-04**: 62/62 smoke checks, off-server recovery drill and a
-  35-minute stability observation (`docs/selfhosted/10-m2-acceptance.md`). M3 (authentication) starts only after it passes, together
-  with the off-server recovery drill.
+  35-minute stability observation (`docs/selfhosted/10-m2-acceptance.md`). M3 (authentication) has not started.
 
 ## Fixed in 0.6.0.dev3 (same schema `s0002`, no migration)
 
