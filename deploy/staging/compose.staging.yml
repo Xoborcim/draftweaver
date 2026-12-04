@@ -7,7 +7,7 @@ name: draftweaver-staging
 # Identity: app containers run as the deployment user that owns the 0600 secret files. init-staging-secrets.sh
 # records that user's numeric IDs in staging.ids.env; Compose refuses to start without them.
 x-server: &server
-  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.8.0-dev2}
+  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.9.0-dev1}
   build:
     context: ../..
     dockerfile: deploy/Dockerfile
@@ -107,6 +107,15 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
+
+  mock-riot:                                              # M5: synthetic Riot API (fake accounts and matches only)
+    <<: *server
+    container_name: draftweaver-staging-mock-riot
+    command: ["mock-riot", "--port", "8099", "--matches", "${STAGING_MOCK_MATCHES:-40}", "--enforce-limits"]
+    networks: [backend]                                   # internal only: no published port, no egress
+    mem_limit: 256m
+    cpus: 0.5
+    healthcheck: { test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/_mock/stats', timeout=5)"], interval: 30s, timeout: 10s, start_period: 15s, retries: 3 }
 
   tools:                                                  # one-off commands: fixtures, import dry runs, operator auth CLI
     <<: *server
