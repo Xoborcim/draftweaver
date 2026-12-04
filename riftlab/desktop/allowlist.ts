@@ -31,6 +31,8 @@ const REMOTE_ALLOWED: [string, RegExp][] = [
   ["POST", new RegExp("^/v1/groups/" + ID + "/accounts/" + ID + "/sync/(?:refresh|backfill)$")],
   ["PATCH", new RegExp("^/v1/groups/" + ID + "/accounts/" + ID + "/sync/settings$")],
   ["GET", new RegExp("^/v1/groups/" + ID + "/sync/overview$")],
+  // v1.0 Community directory: group members' display cards (group-scoped, read-only).
+  ["GET", new RegExp("^/v1/groups/" + ID + "/community$")],
   ["GET", /^\/v1\/sync\/requests(?:\?limit=\d{1,2})?$/],
   ["GET", new RegExp("^/v1/sync/requests/" + ID + "$")], ["POST", new RegExp("^/v1/sync/requests/" + ID + "/cancel$")],
 ];

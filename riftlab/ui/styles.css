@@ -661,3 +661,24 @@ code.secret { font-family: Consolas, monospace; background: var(--surface-3); pa
 button.danger, .ghost.danger { color: #f0a3a1; }
 .warn-text { color: var(--gold); }
 .row-actions.tight { margin-top: 0; gap: 4px; flex-wrap: nowrap; }
+
+/* Community (v1.0) */
+.member-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.member-card { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--line, #2a3442); border-radius: 10px; background: var(--panel-2, rgba(255,255,255,.02)); color: inherit; text-decoration: none; transition: border-color .15s, transform .15s; }
+a.member-card:hover, a.member-card:focus-visible { border-color: var(--accent, #4ea3d8); transform: translateY(-1px); }
+.member-card.external { opacity: .92; border-style: dashed; }
+.member-art img, .member-art .asset { border-radius: 50%; }
+.member-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.member-body strong { display: flex; gap: 6px; align-items: center; }
+.member-body small { color: var(--muted, #8b98a8); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.sync-dot::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; background: var(--muted, #8b98a8); }
+.sync-dot.idle::before { background: #3fb37f; } .sync-dot.running::before, .sync-dot.queued::before { background: #4ea3d8; }
+.sync-dot.failed::before { background: #ff6b6b; } .sync-dot.waiting::before, .sync-dot.retrying::before { background: #e0b341; }
+.player-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 2px; border-radius: 999px; background: rgba(255,255,255,.05); font-size: 12px; }
+.chip.win { box-shadow: inset 2px 0 0 #3fb37f; } .chip.loss { box-shadow: inset 2px 0 0 #ff6b6b; }
+.role-bars { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+.role-bars > div { display: flex; gap: 4px; align-items: center; }
+ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+.member-hero { margin-bottom: 12px; } .member-hero h1 { display: flex; gap: 8px; align-items: center; margin: 0; }

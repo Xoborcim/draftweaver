@@ -124,4 +124,7 @@ test("renderer allowlist: sync status and requests yes, post-game and worker int
   assert.equal(remoteAllowed("DELETE", `/v1/groups/${g}/accounts/${a}/sync/settings`), false);
   assert.equal(remoteAllowed("GET", "/v1/sync/requests?limit=500"), false);
   assert.equal(remoteAllowed("GET", "/v1/riot/lol/match/v5/matches/NA1_1"), false);
+  assert.equal(remoteAllowed("GET", `/v1/groups/${g}/community`), true, "Community directory (group-scoped, read-only)");
+  assert.equal(remoteAllowed("POST", `/v1/groups/${g}/community`), false);
+  assert.equal(remoteAllowed("GET", "/v1/community"), false, "no cross-group or public directory");
 });

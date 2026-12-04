@@ -33,11 +33,14 @@ const Connect = { Page: lazy(() => import("./ui/pages/connect").then(m => ({ def
   Account: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.AccountPage }))),
   Admin: lazy(() => import("./ui/pages/connect").then(m => ({ default: m.AdminPage }))),
   DataSync: lazy(() => import("./ui/pages/datasync").then(m => ({ default: m.DataSyncPage }))) };
+const CommunityPages = { List: lazy(() => import("./ui/pages/community").then(m => ({ default: m.CommunityPage }))),
+  Member: lazy(() => import("./ui/pages/community").then(m => ({ default: m.MemberPage }))) };
 const ReviewPage = lazy(() => import("./ui/pages/review").then(m => ({ default: m.ReviewPage })));
 
 const ICON: Row = {
   connection: "M5 12a7 7 0 0114 0M8.5 12a3.5 3.5 0 017 0M12 12v8M8 20h8", account: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21v-1a7 7 0 0114 0v1",
   admin: "M12 3l8 4v6c0 4-3.5 7-8 8-4.5-1-8-4-8-8V7zM9 12l2 2 4-4",
+  community: "M8 11a4 4 0 100-8 4 4 0 000 8zM2 21v-1a6 6 0 0112 0v1M17 11a3 3 0 100-6M22 21v-1a5 5 0 00-4-4.9M12 21h10",
   overview: "M3 11l9-7 9 7v9a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1z", matches: "M4 6h16M4 12h16M4 18h16",
   analytics: "M4 19V9M10 19V5M16 19v-7M22 19H2", champions: "M12 3l3 6 6 .8-4.5 4.3 1 6.2L12 17l-5.5 3.3 1-6.2L3 9.8 9 9z",
   players: "M8 11a4 4 0 100-8 4 4 0 000 8zM2 21v-1a6 6 0 0112 0v1M17 11a3 3 0 100-6M22 21v-1a5 5 0 00-4-4.9",
@@ -51,6 +54,7 @@ const ICON: Row = {
 const NAV: { section?: string; items: [string, string, string][] }[] = [
   { items: [["overview", "Overview", "/overview"], ["matches", "Match history", "/matches"], ["analytics", "Analytics", "/analytics/career"],
     ["champions", "Champions", "/champions"], ["players", "Players", "/players"]] },
+  { section: "Group", items: [["community", "Community", "/community"]] },
   { section: "Labs", items: [["duo", "Duo Lab", "/duo"], ["team", "Team Lab", "/team"], ["training", "Training", "/training"]] },
   { section: "Library", items: [["records", "Personal records", "/records"], ["activity", "Activity", "/activity"], ["bookmarks", "Bookmarks", "/bookmarks"], ["compare", "Compare", "/compare"]] },
   { section: "System", items: [["live", "Live & overlay", "/live"], ["sync", "Data sync", "/sync"], ["settings", "Settings", "/settings"]] },
@@ -162,7 +166,7 @@ function Shell() {
       else if (event.key === "?") setHelp(h => !h);
       else if (event.key === "Escape") { setHelp(false); setPalette(false); }
       else if (leader) {
-        const target: Row = { l: "/live", o: "/overview", m: "/matches", a: "/analytics/career", c: "/champions", p: "/players", d: "/duo", t: "/team", r: "/records", s: "/sync" };
+        const target: Row = { u: "/community", l: "/live", o: "/overview", m: "/matches", a: "/analytics/career", c: "/champions", p: "/players", d: "/duo", t: "/team", r: "/records", s: "/sync" };
         if (target[event.key.toLowerCase()]) go(target[event.key.toLowerCase()]);
         leader = false;
       } else if (event.key.toLowerCase() === "g") { leader = true; clearTimeout(timer); timer = setTimeout(() => leader = false, 1200); }
@@ -200,6 +204,8 @@ function Shell() {
       case "live": return second === "session" ? <Live.Report key={path} id={decodeURIComponent(path.split("/")[3] ?? "")} /> : <Live.Page />;
       case "sync": return isConnected ? <Connect.DataSync /> : <Home.Sync sync={sync} />;
       case "review": return <ReviewPage key={id} id={id} />;
+      case "community": return <CommunityPages.List />;
+      case "member": return <CommunityPages.Member key={id} id={id} />;
       case "connect": return <Connect.Page />;
       case "account": return <Connect.Account />;
       case "admin": return <Connect.Admin />;

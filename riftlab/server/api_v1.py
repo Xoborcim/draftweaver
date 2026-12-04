@@ -20,6 +20,7 @@ from riftlab.server.auth.groups import Access, GroupService
 from riftlab.server.auth.ratelimit import RateLimited
 from riftlab.server.auth.service import AuthService, Client, Principal
 from riftlab.server.logs import event
+from riftlab.server.community import Community
 from riftlab.server.protected import MAX_LIMIT, MAX_OFFSET, DesktopViews, ProtectedAnalytics, filters
 
 log = logging.getLogger("riftlab.api")
@@ -484,6 +485,11 @@ def install(app, config, database, *, auth: AuthService, groups: GroupService, a
     # ------------------------------------------------------------------------------- desktop views (M4)
     # The screens of the connected desktop: same functions as the standalone desktop, same authorization.
     views = DesktopViews(analytics)
+    community = Community(analytics.database, views)
+
+    @v1.get("/groups/{group_id}/community")
+    def community_directory(group_id: str, caller: Access = Depends(access)):
+        return community.directory(caller, group_id)
     base = "/groups/{group_id}/accounts/{account_id}/views"
 
     @v1.get(base + "/analytics")
