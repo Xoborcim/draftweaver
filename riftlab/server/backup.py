@@ -26,6 +26,11 @@ What this module guarantees and what it does not:
 * **Protected recovery points** (pre-migration and milestone checkpoints) carry a ``PROTECTED`` marker. Retention
   never deletes them and they do not occupy daily, weekly or monthly slots. Protection is removed only explicitly
   (``backup unprotect NAME --confirm NAME``); the point then follows ordinary retention from the next prune.
+  ``create(protect=...)`` writes the marker before ``COMPLETE``, so no prune can ever see that point unprotected.
+* **Upgrade boundaries.** The newest point taken by each earlier server version or schema revision (the last point
+  before an upgrade) is kept for ``BOUNDARY_DAYS`` even without a marker. This covers a pre-upgrade point created by an
+  older release that could not protect it (M4: 0.7.0 point pruned by a same-day 0.8.0 point).
+* **A failed backup deletes nothing.** Retention runs only after the new point completed and verified.
 * **Ciphertext verification vs restoration.** ``verify`` (no private key needed) checks ``COMPLETE``, every checksum
   and the OpenPGP structure and recipient. It proves the files are intact and were encrypted to the expected key; it
   does **not** prove they decrypt or restore. Only ``restore`` with the off-server private key proves that, into a new
@@ -65,6 +70,7 @@ COUNTED_IF_PRESENT = ("auth_users", "auth_groups", "auth_memberships", "auth_inv
 RETENTION = {"daily": 14, "weekly": 8, "monthly": 6}
 NAME = re.compile(r"^(?P<env>[a-z0-9-]+)-(?P<stamp>\d{8}T\d{6}Z)$")
 PROTECTED = "PROTECTED"
+BOUNDARY_DAYS = 30
 REASON = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:/()+-]{2,119}$")
 SAFE_CONFIG = re.compile(r"^RIFTLAB_(?!.*(?:PASSWORD|SECRET|KEY|TOKEN|PEPPER))[A-Z0-9_]+$")
 
@@ -462,8 +468,32 @@ def recovery_points(root: Path, env: str):
         if match and match["env"] == env and path.is_dir():
             stamp = datetime.strptime(match["stamp"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
             points.append({"path": path, "time": stamp, "complete": (path / "COMPLETE").is_file(),
-                           "protected": (path / PROTECTED).is_file()})
+                           "protected": (path / PROTECTED).is_file(), "release": _release(path)})
     return sorted(points, key=lambda point: point["time"], reverse=True)
+
+
+def _release(path: Path):
+    """(server version, migration revision) from the plaintext manifest; None when unknown (unreadable, pre-M2)."""
+    try:
+        manifest = json.loads((Path(path) / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict) or not manifest.get("server_version"):
+        return None
+    return (str(manifest["server_version"]), str(manifest.get("migration_revision")))
+
+
+def boundary_points(points, boundary_days=BOUNDARY_DAYS):
+    """Complete points that are the newest of their release while a newer release exists: the last recovery point
+    before each upgrade. Kept for ``boundary_days`` after the next release's first point, whether or not protected."""
+    complete = [point for point in points if point["complete"]]  # newest first
+    boundary = []
+    for newer, point in zip(complete, complete[1:]):
+        if point.get("release") is None or newer.get("release") is None or point["release"] == newer["release"]:
+            continue
+        if complete[0]["time"] - newer["time"] <= timedelta(days=boundary_days):
+            boundary.append(point["path"])
+    return boundary
 
 
 def plan_retention(points, retention=RETENTION):
@@ -471,6 +501,7 @@ def plan_retention(points, retention=RETENTION):
     and per month (6). The newest complete point is always kept. Protected points are always kept and are left out of
     the selection, so they never take a slot from an ordinary point. Returns (keep, delete)."""
     keep = {point["path"] for point in points if point["complete"] and point.get("protected")}
+    keep.update(boundary_points(points))  # the last point before an upgrade, even if an older release made it
     complete = [point for point in points if point["complete"] and not point.get("protected")]
     if complete:
         keep.add(complete[0]["path"])
@@ -512,6 +543,7 @@ def prune(root: Path, env: str, *, retention=RETENTION, stale_partial=timedelta(
             removed_partials.append(path.name)
     return {"pruned": [path.name for path in deleted], "kept": [path.name for path in sorted(keep)],
             "protected": [point["path"].name for point in points if point["complete"] and point.get("protected")],
+            "upgrade_boundary": [path.name for path in boundary_points(points)],
             "removed_partials": removed_partials}
 
 

@@ -210,6 +210,16 @@ riftlab-server backup unprotect <name> --confirm <name>                 # exact 
   and a newer protected point exists. Deleting a protected point otherwise needs a deliberate manual `rm` by the operator.
 * Protection lives only in the local CLI; there is no API or worker job for it. Protected points still use backup
   storage: review `backup list` when disk usage grows.
+* **Upgrades: always create the pre-upgrade point with `--protect`** (`backup create --protect "pre-upgrade 0.8.0 to
+  0.9.0"`). The marker is written before `COMPLETE`, so no prune, including the one at the end of the same command,
+  can see that point unprotected.
+* **Upgrade boundary safety net (added in 0.9.0).** Even without a marker, retention keeps the newest point made by
+  each earlier server version or schema revision (read from the plaintext `manifest.json`) for 30 days after the next
+  release's first point. `prune` lists these under `upgrade_boundary`. This covers a pre-upgrade point created by an
+  older release that cannot protect points: in M4, 0.7.0.dev1 made the pre-upgrade point and a same-day 0.8.0
+  smoke backup pruned it. It is a safety net, not a replacement for `--protect`.
+* **A failed backup deletes nothing.** `create` raises before retention runs, leaves at most a `.partial-` directory
+  (removed only after 24 hours, never counted as a recovery point), and the CLI exits non-zero without pruning.
 
 ### Two different checks
 
