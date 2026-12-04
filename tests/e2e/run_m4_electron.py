@@ -449,7 +449,8 @@ def phase_v1(base: Path, server: Server, facts: dict):
     me = client.get("/v1/me").json()["id"]
     client.close()
     screens = [("community", "/community"), ("member", f"/member/{me}"), ("overview", "/overview"),
-               ("training", "/training"), ("sync", "/sync"), ("review", "/review/{match}")]
+               ("training", "/training"), ("sync", "/sync"), ("review", "/review/{match}"),
+               ("roles", "/analytics/roles")]
     steps = connect_steps(facts, server.url, username=facts["username"])
     for width, height in ((1440, 900), (1100, 720)):
         steps.append({"do": "resize", "name": f"resize:{width}", "width": width, "height": height})
@@ -460,6 +461,12 @@ def phase_v1(base: Path, server: Server, facts: dict):
               {"do": "click", "name": "community:open", "selector": "[data-testid=member-card]"},
               {"do": "waitFor", "name": "member:scope", "selector": "[data-testid=profile-scope]", "timeout": 20000},
               {"do": "screenshot", "file": "member-opened.png"}]
+    steps += [{"do": "route", "path": "/match/{match}".format(**facts), "waitFor": "[data-testid=contribution-table]", "timeout": 60000},
+              {"do": "text", "name": "contribution:basis", "selector": "[data-testid=contribution-basis]"},
+              {"do": "dom", "name": "contribution:rows", "code": "document.querySelectorAll('[data-testid=contribution-table] tbody tr').length"},
+              {"do": "screenshot", "file": "contribution.png", "settle": 400},
+              {"do": "route", "path": "/analytics/roles", "waitFor": "[data-testid=role-profiles]", "timeout": 60000},
+              {"do": "dom", "name": "roles:cards", "code": "document.querySelectorAll('.role-card').length"}]
     # Draft Buddy: bundled dataset verified and loaded, manual entry, suggestions update, compliance gate shown.
     steps += [{"do": "route", "path": "/draft", "waitFor": "[data-testid=draft-picks]", "timeout": 60000},
               {"do": "text", "name": "draft:notice", "selector": "[data-testid=draft-notice]"},

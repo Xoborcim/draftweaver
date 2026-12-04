@@ -201,3 +201,23 @@ at least 85% weight coverage.
 The role and outcome checks confirm the implementation, not the model. **Not yet done:** held-out evaluation over
 time (section 6) and the owner's face-validity review against replays. Until both are recorded, the composite is
 labelled provisional in this document and the UI says what it is not (rating, rank, prediction, causal impact).
+
+## 11. Opponent- and context-adjusted laning `oa-1` (v1.0 H, 2026-12-04)
+
+`riftlab/opponent_adjust.py`. Inputs are match and timeline data only (no rank of anyone): the champion matchup
+(each champion's shrunk average lane difference in that role, learned from training games only) and jungle
+involvement before 10:00 (takedowns on the lane opponent with the player's jungler involved, and on the player with
+the enemy jungler involved). A linear model with role intercepts is fitted on the earliest 70% of games and
+evaluated on the latest 30%. A target is adjusted only if it beats the role average out of sample by at least 0.02 R²
+with at least 100 held-out rows; otherwise the raw value is shown with the reason. Tests: `tests/test_opponent_adjust.py`
+(planted effects recovered; noise and small samples rejected).
+
+Result on the owner's isolated archive copy (2,552 lane rows; 1,786 train / 766 held out):
+
+| Target | Held-out R² model | Role average | Decision |
+| --- | --- | --- | --- |
+| Gold difference at 10:00 | −0.053 | 0.000 | **Not used** (raw shown): kill gold makes it too noisy for this model |
+| CS difference at 10:00 | 0.050 | 0.000 | **Used**: jungle takedown ≈ ±0.7 CS, matchup term positive |
+
+The models are refitted per account on that account's stored matches, so the decision can differ between members
+and is shown in the Team contribution panel.

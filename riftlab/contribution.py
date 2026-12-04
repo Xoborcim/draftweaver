@@ -27,6 +27,7 @@ METHOD_VERSION = "rcs-1"
 SR_QUEUES = {400, 420, 430, 440, 490, 700}
 MIN_DURATION_S = 15 * 60
 MIN_COHORT, SOLID_COHORT = 50, 200
+MIN_REFERENCE_MATCHES = 100  # below this the composite is not validated, whatever the other checks say
 
 # component -> (weight, [(metric, higher_is_better)])
 COMPONENTS = {
@@ -81,6 +82,11 @@ def match_rows(view):
     frame = _frame_at((view.get("timeline") or {}).get("frames") or []) if (view.get("timeline") or {}).get("available") else None
     snap = (frame or {}).get("participants") or {}
     snap = {int(k): v for k, v in snap.items()} if isinstance(snap, dict) else {s["participant_id"]: s for s in snap}
+    # Jungle involvement in each lane before 10:00 (timeline kill events): takedowns on a player's lane opponent with
+    # their own jungler participating, and on the player with the enemy jungler participating.
+    junglers = {p["team_id"]: p["participant_id"] for p in players if p.get("role") == "JUNGLE"}
+    kills10 = [e for e in (view.get("timeline") or {}).get("events") or () if e.get("type") == "CHAMPION_KILL"
+               and e.get("t") is not None and e["t"] < 600_000] if frame else None
     rows = []
     for p in players:
         t = teams[p["team_id"]]
@@ -105,6 +111,13 @@ def match_rows(view):
             "gold_diff_10": None, "cs_diff_10": None, "xp_diff_10": None,
         }
         opponents = [q for q in players if q["team_id"] != p["team_id"] and q.get("role") and q.get("role") == p.get("role")]
+        row["champion"] = p.get("champion_name")
+        row["jungle_for_10"] = row["jungle_against_10"] = None
+        if kills10 is not None and len(opponents) == 1 and p.get("role") != "JUNGLE":
+            own_j, enemy_j = junglers.get(p["team_id"]), junglers.get(opponents[0]["team_id"])
+            involved = lambda e, j: j is not None and (e.get("killer_id") == j or j in (e.get("assists") or ()))
+            row["jungle_for_10"] = sum(1 for e in kills10 if e.get("victim_id") == opponents[0]["participant_id"] and involved(e, own_j))
+            row["jungle_against_10"] = sum(1 for e in kills10 if e.get("victim_id") == p["participant_id"] and involved(e, enemy_j))
         mine, theirs = snap.get(p["participant_id"]), snap.get(opponents[0]["participant_id"]) if len(opponents) == 1 else None
         if mine and theirs:
             for key in ("gold", "cs", "xp"):
@@ -185,7 +198,8 @@ def validate(matches, reference, *, sample=300):
     """Design section 6 checks on the reference data itself. ``matches`` is a list of 10-row lists."""
     base_w = {k: w for k, (w, _) in COMPONENTS.items()}
     scored = [[(r, score_row(r, reference)) for r in rows] for rows in matches[:sample]]
-    checks = []
+    checks = [{"check": "enough_data", "value": len(matches), "ok": len(matches) >= MIN_REFERENCE_MATCHES,
+               "rule": f"at least {MIN_REFERENCE_MATCHES} other eligible matches as reference"}]
     # Weight sensitivity: +-5 points on each weight keeps the within-match ordering (mean Kendall tau >= 0.8).
     taus = []
     for rows in scored:
@@ -257,32 +271,40 @@ def _constructed(reference):
 
 def contribution_view(match_id, summaries, *, validation_cache=None):
     """Contribution for every player of one stored match, relative to all other stored matches."""
-    target, others = None, []
+    from riftlab import opponent_adjust
+    target, others, timed = None, [], []
     for row in summaries:
         rows = row.get("contribution") or []
         if row.get("match_id") == match_id:
             target = rows
         elif rows:
             others.append(rows)
+            timed.append((row.get("started_ms"), rows))
     if not target:
         return {"available": False, "reason": "Contribution is computed for Summoner's Rift games of 15 minutes or more with all ten roles known."}
     reference = Reference([r for rows in others for r in rows])
-    if validation_cache is not None and validation_cache.get("n") == len(others):
-        validation = validation_cache["result"]
+    if validation_cache is not None and validation_cache.get("n") == len(others) and "adjust" in validation_cache:
+        validation, adjust_model = validation_cache["result"], validation_cache["adjust"]
     else:
-        validation = validate(others, reference)
+        validation, adjust_model = validate(others, reference), opponent_adjust.fit(timed)
         if validation_cache is not None:
-            validation_cache.update(n=len(others), result=validation)
+            validation_cache.update(n=len(others), result=validation, adjust=adjust_model)
     players = []
     for row in target:
         scored = score_row(row, reference)
+        lane_opp = [q for q in target if q["team_id"] != row["team_id"] and q.get("role") == row.get("role")]
+        adjusted = opponent_adjust.adjust(row, lane_opp[0].get("champion") if len(lane_opp) == 1 else None, adjust_model)
         players.append({"participant_id": row["participant_id"], "team_id": row["team_id"], "role": row["role"],
                         "gold_share": row["gold_share"], "components": scored["components"],
                         "coverage": scored["coverage"],
                         "composite": scored["composite"] if validation["passed"] else None,
-                        "provisional": scored["provisional"]})
+                        "provisional": scored["provisional"],
+                        "lane": {"gold_diff_10": row.get("gold_diff_10"), "cs_diff_10": row.get("cs_diff_10"),
+                                 "jungle_for_10": row.get("jungle_for_10"), "jungle_against_10": row.get("jungle_against_10"),
+                                 "adjusted": adjusted}})
     return {"available": True, "method": METHOD_VERSION, "reference_matches": len(others),
             "composite_enabled": validation["passed"], "validation": validation, "players": players,
+            "opponent_adjustment": opponent_adjust.public(adjust_model),
             "labels": LABELS, "explain": EXPLAIN,
             "weights": {k: w for k, (w, _) in COMPONENTS.items()},
             "note": ("Percentiles against players in the same role and with the same result in the other matches "

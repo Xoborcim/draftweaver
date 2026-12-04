@@ -21,7 +21,7 @@ import time
 from riftlab.match_detail import match_detail, player_key
 
 
-DERIVATION_VERSION = 4  # 4: per-player contribution metrics (contribution.match_rows)
+DERIVATION_VERSION = 5  # 4: per-player contribution metrics; 5: champion and jungle involvement per row
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS match_summary (

@@ -77,7 +77,7 @@ def test_validation_passes_on_role_typical_data_and_reports_every_check():
     ref = rcs.Reference([r for m in matches for r in m])
     result = rcs.validate(matches, ref)
     names = {c["check"] for c in result["checks"]}
-    assert names == {"weight_sensitivity", "role_bias", "outcome_bias", "constructed_cases"}
+    assert names == {"enough_data", "weight_sensitivity", "role_bias", "outcome_bias", "constructed_cases"}
     assert result["passed"], result["checks"]
     cases = next(c for c in result["checks"] if c["check"] == "constructed_cases")["value"]
     assert cases["support"] > cases["farm_heavy_carry"] and cases["low_death_passive"] <= 50
@@ -140,3 +140,10 @@ def test_server_contribution_view_is_group_scoped(database):
     env.call("DELETE", f"/v1/groups/{env.group}/members/{next(m['id'] for m in members if m['username'] == 'erin')}")
     assert env.call("GET", f"{base}/matches/{match_id}/contribution", outsider).status_code in (401, 404)
     env.world.client.close()
+
+
+def test_too_few_reference_matches_never_validate():
+    matches = synthetic_matches(60)
+    ref = rcs.Reference([r for m in matches for r in m])
+    result = rcs.validate(matches, ref)
+    assert not result["passed"] and next(c for c in result["checks"] if c["check"] == "enough_data")["ok"] is False
