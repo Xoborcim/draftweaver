@@ -31,6 +31,9 @@ def main(argv=None):
     dry.add_argument("--riot-id", help="Owner Riot ID inside the archive (default: the configured desktop owner)")
     dry.add_argument("--fixture", action="store_true",
                      help="Synthetic archive: do not require the production regression thresholds")
+    canon = commands.add_parser("archive-check", help="Check that normalized rows derive from each match's canonical "
+                                                      "raw version; --repair re-derives inconsistent matches")
+    canon.add_argument("--repair", action="store_true")
     imp = commands.add_parser("import", help="Central import of a desktop SQLite archive (idempotent, resumable)")
     imp.add_argument("source", type=Path)
     imp.add_argument("--workdir", type=Path, required=True)
@@ -199,6 +202,12 @@ def main(argv=None):
                 args.report.write_text(text, encoding="utf-8")
             print(text)
             return 0 if report["status"] == "verified" else 2
+        if args.command == "archive-check":
+            from riftlab.server.archive_import import repair_canonical
+            report = repair_canonical(database, apply=args.repair, progress=lambda message: event(log, message))
+            print(json.dumps(report, indent=2, default=str))
+            remaining = report["inconsistent_after"] if report["applied"] else report["inconsistent_matches"]
+            return 0 if not remaining else 2
         if args.command == "import":
             from riftlab.server.archive_import import import_archive
             from riftlab.config import Settings

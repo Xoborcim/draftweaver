@@ -1,4 +1,4 @@
-# Draftweaver/RiftLab staging deployment (homelab) — 0.6.0.dev2 (M2)
+# Draftweaver/RiftLab staging deployment (homelab) — 0.6.0.dev3 (M2)
 
 Target: Dell Precision M4600, Debian 13, i7-2620M (2 cores / 4 threads), 7.6 GiB RAM, Docker 26.1.5, Compose 2.26.1.
 Staging lives in `/srv/services/draftweaver/staging` and listens on `127.0.0.1:8773` only.
@@ -11,8 +11,27 @@ production environment, and no production backup is scheduled.
 
 * M1 (0.5.0.dev3, tag `v0.5.0-m1`) passed on the homelab: 37/37 smoke checks, host preflight 16/16, container 22/22.
 * 0.6.0.dev1 (M2) homelab run 2026-12-04: 47 passed, 3 failed (see below); fixed in 0.6.0.dev2.
-* **0.6.0.dev2 (M2) is ready for its homelab acceptance run.** M3 (authentication) starts only after it passes, together
+* 0.6.0.dev2 run 2026-12-04: 61 passed, 1 failed (worker import found matches whose rows came from a superseded
+  raw version); fixed in 0.6.0.dev3.
+* **0.6.0.dev3 (M2) is ready for its homelab acceptance run.** M3 (authentication) starts only after it passes, together
   with the off-server recovery drill.
+
+## Fixed in 0.6.0.dev3 (same schema `s0002`, no migration)
+
+* Different desktops (or fixture generator versions) can hold different raw bytes for the same match. When an import
+  switched a match's canonical resource to another raw version, the normalized rows stayed derived from the old one;
+  verification caught it and failed the import. Imports now replace those rows in the same transaction, never mix
+  versions, and re-derive every source match from its canonical raw bytes during verification.
+* `riftlab-server archive-check [--repair]` finds (and re-derives) matches whose rows do not come from their canonical
+  raw version. The staging database written by dev1/dev2 needs it once after the upgrade:
+
+```sh
+docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env run --rm -T tools "riftlab-server archive-check"            # lists them
+docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env run --rm -T tools "riftlab-server archive-check --repair"   # re-derives them
+```
+
+Upgrade from 0.6.0.dev2: as below with `0.6.0.dev3` packages and `staging-0.6.0.dev2` as the old folder name, then
+start the stack (`./smoke-test.sh` builds and starts it) or run `archive-check --repair` after `up -d`.
 
 ## Fixed in 0.6.0.dev2 (same schema `s0002`, no migration)
 
@@ -31,8 +50,8 @@ Upgrade from 0.6.0.dev1 (keeps the identity, fake secrets, database, backups, im
 
 ```sh
 cd /srv/services/draftweaver
-sha256sum -c draftweaver-staging-0.6.0.dev2-*.tar.gz.sha256          # must print: OK
-mkdir staging-next && tar -xzf draftweaver-staging-0.6.0.dev2-*.tar.gz -C staging-next --strip-components=1
+sha256sum -c draftweaver-staging-0.6.0.dev*-*.tar.gz.sha256          # must print: OK
+mkdir staging-next && tar -xzf draftweaver-staging-0.6.0.dev*-*.tar.gz -C staging-next --strip-components=1
 (cd staging-next && sha256sum -c SHA256SUMS --quiet && echo "contents verified")
 cd staging/deploy/staging
 docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env --profile tools down --remove-orphans

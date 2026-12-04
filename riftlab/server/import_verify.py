@@ -199,6 +199,83 @@ def verify_duo(database, db, owner):
 
 
 # ----------------------------------------------------------------------------------------------- regression
+# Normalized tables and the raw-response kind each one is derived from. The server keeps every raw version
+# (content-addressed) but exactly one canonical version per (match, kind): the one ``archive_resources`` points to.
+# Normalized rows must always be derived from that version.
+KIND_OF = {"matches": "detail", "participants": "detail", "timeline_frames": "timeline", "timeline_deaths": "timeline"}
+
+
+def resource_versions(connection, keys):
+    """``{(match_id, kind): sha256}`` of the server's canonical versions for ``keys``."""
+    r = s.resources
+    found = {}
+    keys = list(keys)
+    for start in range(0, len(keys), 400):
+        found.update({(row.match_id, row.kind): row.sha256 for row in connection.execute(
+            select(r.c.match_id, r.c.kind, r.c.sha256).where(tuple_(r.c.match_id, r.c.kind).in_(keys[start:start + 400])))})
+    return found
+
+
+def other_versions(database, db):
+    """Source (match_id, kind) pairs whose canonical version on the server is a different raw version than the
+    source's (the server kept a newer one). Their normalized rows legitimately differ from the source's."""
+    source = {(m, k): sha for m, k, sha, status in db.execute(
+        "SELECT match_id, kind, sha256, status FROM resources") if status == "stored"}
+    with database.read() as connection:
+        server = resource_versions(connection, source)
+    return {key for key, sha in source.items() if key in server and server[key] != sha}
+
+
+def normalized_consistency(database, match_ids, chunk=50):
+    """Re-derive the normalized rows of ``match_ids`` from the server's canonical raw versions and compare them with
+    the server's normalized rows. Returns ``{"matches_checked", "inconsistent_matches"}``."""
+    from riftlab.server.importer import NORMALIZED, derive_normalized
+    r, a = s.resources, s.raw_responses
+    tables = {name: s.ARCHIVE_TABLES[name] for name in NORMALIZED}
+    ids = sorted(set(match_ids))
+    bad = set()
+    for start in range(0, len(ids), chunk):
+        part = ids[start:start + chunk]
+        with database.read() as connection:
+            resources = [tuple(row) for row in connection.execute(
+                select(r.c.match_id, r.c.kind, r.c.status, r.c.sha256).where(r.c.match_id.in_(part)))]
+            raw = {(row.match_id, row.kind, row.sha256): bytes(row.body_gzip) for row in connection.execute(
+                select(a.c.match_id, a.c.kind, a.c.sha256, a.c.body_gzip).select_from(
+                    r.join(a, (a.c.match_id == r.c.match_id) & (a.c.kind == r.c.kind) & (a.c.sha256 == r.c.sha256)))
+                .where(r.c.match_id.in_(part), r.c.status == "stored"))}
+            derived = derive_normalized(raw, resources)
+            for name, table in tables.items():
+                columns = _NORMALIZED_COLUMNS[name]
+                stored = {tuple(row) for row in connection.execute(
+                    select(*[table.c[c] for c in columns]).where(table.c.match_id.in_(part)))}
+                for match_id in part:
+                    want = {row for row in derived[name] if row[0] == match_id}
+                    have = {row for row in stored if row[0] == match_id}
+                    if want != have:
+                        bad.add(match_id)
+    return {"matches_checked": len(ids), "inconsistent_matches": sorted(bad)}
+
+
+def _normalized_columns():
+    """Column order of the desktop normalized tables (the order ``derive_normalized`` produces)."""
+    import tempfile
+    from riftlab.server.importer import NORMALIZED
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "columns.sqlite3"
+        migrate_sqlite(path)
+        with closing(sqlite3.connect(path)) as db:
+            return {name: [row[1] for row in db.execute(f"PRAGMA table_info({name})")] for name in NORMALIZED}
+
+
+class _LazyColumns(dict):
+    def __missing__(self, name):
+        self.update(_normalized_columns())
+        return dict.__getitem__(self, name)
+
+
+_NORMALIZED_COLUMNS = _LazyColumns()
+
+
 def _rows_by_key(connection, table, key, columns, keys):
     found = {}
     for start in range(0, len(keys), 400):
@@ -215,6 +292,7 @@ def rebuild_cohort(database, db, plan, path: Path, chunk_rows=2000, provenance=N
     path.unlink(missing_ok=True)
     migrate_sqlite(path)
     tables = _source_tables(db)
+    other = other_versions(database, db)
     with closing(sqlite3.connect(path)) as out:
         out.execute("PRAGMA foreign_keys=OFF")
         for name, table, key, rule in plan:
@@ -228,6 +306,11 @@ def rebuild_cohort(database, db, plan, path: Path, chunk_rows=2000, provenance=N
                     found = _rows_by_key(connection, table, key, columns, [tuple(r[k] for k in key) for r in rows])
                 chosen = []
                 for row in rows:
+                    if name in KIND_OF and (row["match_id"], KIND_OF[name]) in other:
+                        # The server's canonical version is another one; the source's version is still held on the
+                        # server byte for byte, and validate() re-derives these rows from those server bytes.
+                        chosen.append(row)
+                        continue
                     target = found.get(tuple(row[k] for k in key))
                     if target is None:
                         raise LookupError(f"{name}: a source row is missing on the server")

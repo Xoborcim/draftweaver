@@ -1,6 +1,6 @@
 # M2 operations: central archive, server analytics, privacy boundaries and backups
 
-Server version 0.6.0.dev2, schema `s0002_central_archive`. Everything here was developed and tested against synthetic
+Server version 0.6.0.dev3, schema `s0002_central_archive`. Everything here was developed and tested against synthetic
 fixtures and an isolated copy of the desktop archive; the original archive was opened read-only and never modified.
 Authentication is M3: **no endpoint in this version serves archive, analytics or social data**. The API still exposes
 only `/v1/health` and `/v1/ready`.
@@ -57,13 +57,38 @@ preserved. Verification compares **equivalent cohorts**, never a snapshot with t
   equal a fresh derivation from the server's raw details, and its recurring groups a recomputation. Every source alias
   range must lie within the server's. A stale desktop index (not refreshed after a sync) is reported; a source row that
   the raw details contradict is a discrepancy.
+* **Canonical versions**: raw responses are content-addressed, so desktops can hold different bytes for the same
+  match. The server keeps every version and `archive_resources` names the canonical one. A newer source version
+  replaces the canonical record (its normalized rows and Duo Lab appearances are deleted and reloaded in the same
+  transaction, reported as `versions_replaced`); when the server keeps a newer version, the source's normalized rows
+  for that match are not loaded (`rows_of_other_server_versions_skipped`). Every import re-derives the normalized rows
+  of all source matches from the server's canonical raw bytes and requires equality (`canonical_versions`).
 * **Regression checks**: recomputed on a SQLite archive rebuilt from the **server's rows for exactly the source's
-  keys**. When the server holds the same matches for the account as the source, they are also computed directly from
-  the server database.
+  keys** (for matches where the server keeps another version, from the source's version, which the server still
+  holds byte for byte). When the server holds the same matches for the account as the source and no other versions,
+  they are also computed directly from the server database.
+* `riftlab-server archive-check` re-derives every match from its canonical raw version and lists inconsistent
+  matches; `--repair` replaces their normalized rows (raw responses and resources are never changed). 0.6.0.dev2 and
+  earlier did not re-derive rows when a resource switched versions, so run it once on databases they wrote.
+  The check only reads; the repair works in transactions of 50 matches (rows, Duo Lab invalidation and cache
+  generations together) and a second run changes nothing.
+* A version switch is one transaction: the canonical resource, the re-derived normalized rows of that match and kind
+  (detail → matches and participants, timeline → frames and deaths), the invalidation of the Duo Lab index (appearances
+  and aliases) of every account that discovered the match, and the analytics cache generations of those accounts. An
+  interrupted import therefore never leaves mixed or missing rows; Duo Lab indexes are rebuilt from the canonical raw
+  details by the same or the next import, and match summaries are rebuilt because their fingerprints include the raw
+  SHA-256 of both kinds.
+
+Upgrade replay (2026-12-04, embedded PostgreSQL 16, isolated databases): M1 code (`v0.5.0-m1`) loads its 300-match
+fixture as the M1 staging smoke test did, then the M2 worker import of the current fixture runs. 0.6.0.dev2 reproduces
+the homelab failure exactly (299 match, 2,999 participant, 70,180 frame and 750 death rows from the superseded
+version); 0.6.0.dev3 verifies the same history with 550 versions replaced and `archive-check` finds nothing.
 
 Tested on SQLite and PostgreSQL (`tests/test_server_m2_overlap.py`): repeated archives, older after newer, newer after
 older, partial overlaps across four imports, two owners sharing matches in both orders, interrupted overlapping import
-with retry, stale and contradicting desktop indexes, and conflicting owner choices.
+with retry, stale and contradicting desktop indexes, conflicting owner choices, a newer raw version replacing the
+canonical record, an older version imported after a newer one, interrupted version replacement with retry, detection
+of rows that do not derive from the canonical version, and repair.
 
 Not imported: `api_requests`, `api_limits`, `api_cooldowns` (desktop rate-limit state), Duo snapshot tables (derived
 display caches) and `teammate_preferences.notes` (private free text).

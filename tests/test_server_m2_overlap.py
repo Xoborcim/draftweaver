@@ -4,6 +4,7 @@ preserve every account-to-match relationship, and verify each import against an 
 against the owner's whole accumulated history. Runs on SQLite and PostgreSQL."""
 
 from contextlib import closing
+import gzip
 import json
 import shutil
 import sqlite3
@@ -213,3 +214,193 @@ def test_conflicting_owner_choices_keep_the_server_copy_and_are_reported(databas
     assert report["stages"]["verify"]["teammate_preferences"]["kept_server_choice"] == 1
     assert server_set(database, "SELECT communication FROM archive_teammate_preferences WHERE communication IS NOT NULL "
                                 "AND communication > 0") == {(5,)}
+
+
+# ---------------------------------------------------------------- different raw versions of the same matches
+REFETCHED = [f"ST1_{number:010d}" for number in (2, 3, 5, 8, 13, 21)]
+RETIMED = ["ST1_0000000003", "ST1_0000000009"]  # timeline versions differ too (9: timeline only)
+
+
+def refetched_copy(snapshots, tmp_path, name="refetched"):
+    """The full archive, except that a few matches hold a different raw version (another desktop's bytes, fetched
+    later): one participant's kills and the match duration differ, so normalized rows and analytics differ too."""
+    from riftlab.archive import Archive
+    from riftlab.server.fixtures import OWNER_PUUID as owner
+    path = copy(snapshots, "full", tmp_path)
+    path = path.rename(tmp_path / f"{name}.sqlite3")
+    settings = settings_for(path)
+    with closing(connect(path)) as db:
+        archive = Archive(db, settings)
+        for match_id in REFETCHED:
+            body = gzip.decompress(db.execute(
+                "SELECT r.body_gzip FROM raw_responses r JOIN resources s USING(match_id, kind, sha256) "
+                "WHERE r.match_id=? AND r.kind='detail'", (match_id,)).fetchone()[0])
+            detail = json.loads(body)
+            detail["info"]["participants"][0]["kills"] += 3
+            detail["info"]["gameDuration"] += 7
+            with db:
+                db.execute("DELETE FROM teammate_appearances WHERE match_id=?", (match_id,))
+                db.execute("DELETE FROM participants WHERE match_id=?", (match_id,))
+                db.execute("DELETE FROM matches WHERE match_id=?", (match_id,))
+                db.execute("UPDATE resources SET status='pending', sha256=NULL WHERE match_id=? AND kind='detail'",
+                           (match_id,))
+            archive.save(owner, match_id, "detail", json.dumps(detail).encode())
+        for match_id in RETIMED:
+            body = gzip.decompress(db.execute(
+                "SELECT r.body_gzip FROM raw_responses r JOIN resources s USING(match_id, kind, sha256) "
+                "WHERE r.match_id=? AND r.kind='timeline'", (match_id,)).fetchone()[0])
+            timeline = json.loads(body)
+            timeline["info"]["frames"][1]["participantFrames"]["1"]["totalGold"] += 55
+            with db:
+                db.execute("DELETE FROM timeline_frames WHERE match_id=?", (match_id,))
+                db.execute("DELETE FROM timeline_deaths WHERE match_id=?", (match_id,))
+                db.execute("UPDATE resources SET status='pending', sha256=NULL WHERE match_id=? AND kind='timeline'",
+                           (match_id,))
+            archive.save(owner, match_id, "timeline", json.dumps(timeline).encode())
+        assert archive.validate()["valid"]
+    from riftlab.duo_store import discover_teammates
+    with closing(connect(path)) as db:
+        discover_teammates(Archive(db, settings))
+    return path
+
+
+def canonical_details(database):
+    return server_set(database, "SELECT match_id, sha256 FROM archive_resources WHERE kind='detail'")
+
+
+def test_newer_raw_version_replaces_the_canonical_record(database, snapshots, tmp_path):
+    run(database, copy(snapshots, "full", tmp_path), tmp_path)
+    newer = refetched_copy(snapshots, tmp_path)
+    report = run(database, newer, tmp_path)
+    assert report["stages"]["load"]["resources"]["versions_replaced"] == len(REFETCHED) + len(RETIMED)
+    assert report["stages"]["verify"]["canonical_versions"]["inconsistent_matches"] == []
+    assert server_set(database, "SELECT match_id, kind, sha256 FROM archive_resources") ==         source_set(newer, "SELECT match_id, kind, sha256 FROM resources")  # detail and timeline versions
+    assert server_set(database, "SELECT match_id, frame_index, participant_id FROM archive_timeline_frames") ==         source_set(newer, "SELECT match_id, frame_index, participant_id FROM timeline_frames")
+    assert canonical_details(database) == source_set(newer, "SELECT match_id, sha256 FROM resources WHERE kind='detail'")
+    # every raw version is kept, one canonical record per match, rows derived from the canonical version
+    assert server_set(database, "SELECT match_id, kind, sha256 FROM archive_raw_responses") == \
+        source_set(newer, "SELECT match_id, kind, sha256 FROM raw_responses")
+    versions = server_set(database, "SELECT match_id, count(*) FROM archive_raw_responses WHERE kind='detail' "
+                                    "GROUP BY match_id HAVING count(*) > 1")
+    assert versions == {(match_id, 2) for match_id in REFETCHED}
+    assert server_set(database, "SELECT match_id FROM archive_matches") == source_set(newer, "SELECT match_id FROM matches")
+    assert appearances_by_puuid_server(database, OWNER_PUUID) == appearances_by_puuid_source(newer, OWNER_PUUID)
+    assert_analytics_equal(database, newer)
+
+
+def test_older_raw_version_after_newer_keeps_the_newer_record(database, snapshots, tmp_path):
+    newer = refetched_copy(snapshots, tmp_path)
+    run(database, newer, tmp_path)
+    older = copy(snapshots, "full", tmp_path)
+    with closing(sqlite3.connect(older)) as db, db:  # the original desktop checked these matches earlier
+        db.execute("UPDATE resources SET checked_at = checked_at - 86400")
+    report = run(database, older, tmp_path)
+    assert report["stages"]["verify"]["canonical_versions"]["source_matches_on_other_server_versions"] ==         len(set(REFETCHED) | set(RETIMED))
+    assert report["stages"]["load"]["participants"]["rows_of_other_server_versions_skipped"] > 0
+    assert report["stages"]["regression"]["cohort"]["identical_to_source"]  # the older version is still held intact
+    assert canonical_details(database) == source_set(newer, "SELECT match_id, sha256 FROM resources WHERE kind='detail'")
+    assert_analytics_equal(database, newer)
+
+
+def test_interrupted_version_replacement_then_retry(database, snapshots, tmp_path):
+    run(database, copy(snapshots, "full", tmp_path), tmp_path)
+    newer = refetched_copy(snapshots, tmp_path)
+    with closing(sqlite3.connect(newer)) as db:  # stop right after the resources load, before normalized rows
+        rows = {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+                for name in ("accounts", "discoveries", "raw_responses", "resources")}
+    chunks = sum(-(-count // 20) for count in rows.values())
+    with pytest.raises(ImportFailed):
+        import_archive(newer, database, tmp_path / "work", settings=settings_for(newer), chunk_rows=20,
+                       fail_after_chunks=chunks)
+    # The switch is atomic: canonical resources, normalized rows and cache generations committed together, so the
+    # interrupted state holds complete rows of the new versions, never mixed or missing ones.
+    from riftlab.server.import_verify import normalized_consistency
+    with database.read() as connection:
+        assert connection.execute(select(func.count()).select_from(schema.matches)).scalar() == TOTAL
+    assert canonical_details(database) == source_set(newer, "SELECT match_id, sha256 FROM resources WHERE kind='detail'")
+    assert normalized_consistency(database, [f"ST1_{n:010d}" for n in range(1, TOTAL + 1)])["inconsistent_matches"] == []
+    run(database, newer, tmp_path, chunk_rows=20)
+    assert server_set(database, "SELECT match_id FROM archive_matches") == source_set(newer, "SELECT match_id FROM matches")
+    assert_analytics_equal(database, newer)
+
+
+def test_inconsistent_canonical_rows_are_detected(database, snapshots, tmp_path):
+    """Verification is not weakened: normalized rows that do not derive from the canonical raw version fail."""
+    source = copy(snapshots, "full", tmp_path)
+    run(database, source, tmp_path)
+    with database.transaction() as connection:
+        connection.exec_driver_sql("UPDATE archive_participants SET kills = kills + 1 "
+                                   "WHERE match_id = 'ST1_0000000004' AND participant_id = 1")
+    report = import_archive(source, database, tmp_path / "work2", settings=settings_for(source))
+    assert report["status"] == "discrepancies"
+    assert report["stages"]["verify"]["canonical_versions"]["inconsistent_matches"] == ["ST1_0000000004"]
+
+
+def test_archive_check_repairs_rows_left_by_older_imports(database, snapshots, tmp_path):
+    """Imports before 0.6.0.dev3 could leave rows derived from a superseded raw version. ``archive-check --repair``
+    re-derives them from the canonical raw bytes; raw responses and resources are untouched."""
+    from riftlab.server.archive_import import repair_canonical
+    source = copy(snapshots, "full", tmp_path)
+    run(database, source, tmp_path)
+    raw_before = server_set(database, "SELECT match_id, kind, sha256 FROM archive_raw_responses")
+    resources_before = server_set(database, "SELECT match_id, kind, status, sha256 FROM archive_resources")
+    with database.transaction() as connection:
+        connection.exec_driver_sql("UPDATE archive_participants SET kills = kills + 4 WHERE match_id IN "
+                                   "('ST1_0000000004', 'ST1_0000000007')")
+        connection.exec_driver_sql("DELETE FROM archive_timeline_frames WHERE match_id = 'ST1_0000000007'")
+    check = repair_canonical(database)
+    assert check["inconsistent_matches"] == ["ST1_0000000004", "ST1_0000000007"] and not check["applied"]
+    repaired = repair_canonical(database, apply=True)
+    assert repaired["repaired"] == 2 and repaired["inconsistent_after"] == []
+    assert repair_canonical(database)["inconsistent_matches"] == []
+    assert server_set(database, "SELECT match_id, kind, sha256 FROM archive_raw_responses") == raw_before
+    assert server_set(database, "SELECT match_id, kind, status, sha256 FROM archive_resources") == resources_before
+    assert_canonical(database, snapshots["full"])
+    assert_analytics_equal(database, snapshots["full"])
+    assert run(database, source, tmp_path)["status"] == "verified"
+
+
+def test_version_switch_updates_other_accounts_sharing_the_match(database, snapshots, tmp_path):
+    """A friend's Duo Lab index and analytics cache generation follow a canonical version change that another
+    account's import caused in matches they share."""
+    from riftlab.config import Settings
+    from riftlab.server.import_verify import verify_duo
+    friend = copy(snapshots, "friend", tmp_path)
+    friend_owner = (FRIENDS[0][1], settings_for(friend).region)
+    run(database, friend, tmp_path, settings=Settings(riot_id=f"{FRIENDS[0][0]}#TEST", database=friend))
+    run(database, copy(snapshots, "full", tmp_path), tmp_path)
+    shared = source_set(friend, "SELECT match_id FROM discoveries") & set((m,) for m in REFETCHED)
+    assert shared  # the friend played in some of the re-fetched matches
+    with database.read() as connection:
+        before = connection.execute(select(schema.owner_state.c.generation).where(
+            schema.owner_state.c.owner_puuid == friend_owner[0])).scalar()
+    run(database, refetched_copy(snapshots, tmp_path), tmp_path)
+    with database.read() as connection:
+        after = connection.execute(select(schema.owner_state.c.generation).where(
+            schema.owner_state.c.owner_puuid == friend_owner[0])).scalar()
+    assert after > before
+    with closing(sqlite3.connect(friend)) as db:
+        report, problems = verify_duo(database, db, friend_owner)
+    assert report["server_index_consistent"] and report["server_groups_consistent"], problems
+
+
+def test_archive_check_is_read_only_and_repair_is_idempotent(database, snapshots, tmp_path):
+    from riftlab.server.archive_import import repair_canonical
+    run(database, copy(snapshots, "full", tmp_path), tmp_path)
+    with database.transaction() as connection:
+        connection.exec_driver_sql("UPDATE archive_matches SET duration_seconds = duration_seconds + 9 "
+                                   "WHERE match_id = 'ST1_0000000006'")
+
+    def state():
+        with database.read() as connection:
+            return {name: sorted(tuple(map(str, row)) for row in connection.execute(select(table)))
+                    for name, table in schema.metadata.tables.items() if name != "worker_heartbeat"}
+    before = state()
+    assert repair_canonical(database)["inconsistent_matches"] == ["ST1_0000000006"]
+    assert state() == before  # the check changes nothing
+    first = repair_canonical(database, apply=True)
+    assert first["repaired"] == 1 and first["inconsistent_after"] == []
+    repaired = state()
+    second = repair_canonical(database, apply=True)
+    assert second == {"matches_checked": first["matches_checked"], "inconsistent_matches": [], "applied": False}
+    assert state() == repaired  # a second repair changes nothing

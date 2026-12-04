@@ -15,6 +15,12 @@ The M1 ``importer.dry_run`` remains the read-only rehearsal. This module perform
    * ``accounts``: the newer ``resolved_at`` wins. ``resources``: the newer ``checked_at`` wins, except that a stored or
      invalid verdict is never downgraded to pending or unavailable (mirrors the desktop rule that a later 404 does not
      erase earlier evidence). ``scans``: the larger offset wins.
+   * **One canonical version per match.** Raw responses are content-addressed, so different desktops may hold
+     different bytes for the same match; all are kept, and ``resources`` names the canonical one. When a resource
+     switches to another version, that match's normalized rows (and its Duo Lab appearances) are deleted in the same
+     transaction and loaded from the new version; when the server keeps another (newer) version, the source's
+     normalized rows for that match are not loaded. Verification re-derives the normalized rows of every source match
+     from the server's canonical raw bytes and requires them to equal the stored rows.
    * Owner choices (teammate preferences, team members and roles): the server copy is authoritative after the first
      import; later imports add missing rows only. Free-text partner notes are not imported (desktop-private).
 5. **Derived data is regenerated, not imported.** Teammate appearances, aliases and recurring groups are rebuilt from
@@ -36,7 +42,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from sqlalchemy import and_, func, or_, select, tuple_, update
+from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 
 from riftlab.archive import Archive
 from riftlab.config import Settings
@@ -136,6 +142,71 @@ def _merge(database, connection, table, rows, rule, key):
     return changed
 
 
+def _generation_in(database, connection, owner):
+    """``bump_generation`` inside an existing transaction (so cache invalidation commits with the data change)."""
+    st = schema.owner_state
+    current = connection.execute(select(st.c.generation).where(st.c.owner_puuid == owner[0],
+                                                               st.c.region == owner[1])).scalar()
+    matches = connection.execute(select(func.count()).select_from(schema.discoveries).where(
+        schema.discoveries.c.puuid == owner[0], schema.discoveries.c.region == owner[1])).scalar()
+    database.upsert(connection, st, {"owner_puuid": owner[0], "region": owner[1], "generation": (current or 0) + 1,
+                                     "matches": matches, "updated_at": utcnow()}, keys=("owner_puuid", "region"))
+
+
+def rederive_canonical(database, connection, keys):
+    """Replace the normalized rows of ``keys`` = {(match_id, kind)} with rows derived from each match's canonical raw
+    version, invalidate the Duo Lab index of every owner who discovered an affected match (appearances, aliases; the
+    index is rebuilt by ``teammates.regenerate``) and bump the analytics cache generation of every account that
+    discovered one. Runs inside the caller's transaction: either all of it commits or none of it does."""
+    from riftlab.server.importer import derive_normalized
+    keys = sorted(set(keys))
+    if not keys:
+        return set()
+    r, a = schema.resources, schema.raw_responses
+    columns = import_verify._NORMALIZED_COLUMNS
+    match_ids = sorted({match_id for match_id, _ in keys})
+    for start in range(0, len(match_ids), 200):
+        part = match_ids[start:start + 200]
+        wanted = {key for key in keys if key[0] in set(part)}
+        resources = [tuple(row) for row in connection.execute(
+            select(r.c.match_id, r.c.kind, r.c.status, r.c.sha256).where(r.c.match_id.in_(part)))
+            if (row.match_id, row.kind) in wanted]
+        raw = {(row.match_id, row.kind, row.sha256): bytes(row.body_gzip) for row in connection.execute(
+            select(a.c.match_id, a.c.kind, a.c.sha256, a.c.body_gzip).select_from(
+                r.join(a, (a.c.match_id == r.c.match_id) & (a.c.kind == r.c.kind) & (a.c.sha256 == r.c.sha256)))
+            .where(r.c.match_id.in_(part), r.c.status == "stored"))}
+        derived = derive_normalized(raw, resources)
+        for name, kind in import_verify.KIND_OF.items():
+            ids = sorted({match_id for match_id, k in wanted if k == kind})
+            if not ids:
+                continue
+            table = schema.ARCHIVE_TABLES[name]
+            connection.execute(delete(table).where(table.c.match_id.in_(ids)))
+            rows = [dict(zip(columns[name], row)) for row in derived[name] if row[0] in set(ids)]
+            for begin in range(0, len(rows), 2000):
+                database.insert_ignore(connection, table, rows[begin:begin + 2000])
+    d, t = schema.discoveries, schema.teammate_accounts
+    owners = {tuple(row) for row in connection.execute(select(d.c.puuid, d.c.region).where(
+        d.c.match_id.in_(match_ids)).distinct())}
+    detail_ids = sorted({match_id for match_id, kind in keys if kind == "detail"})
+    if detail_ids:
+        for owner in sorted(owners):
+            partners = select(t.c.partner_id).where(t.c.owner_puuid == owner[0], t.c.region == owner[1])
+            connection.execute(delete(schema.teammate_appearances).where(
+                schema.teammate_appearances.c.partner_id.in_(partners)))
+            connection.execute(delete(schema.teammate_aliases).where(schema.teammate_aliases.c.partner_id.in_(partners)))
+    for owner in sorted(owners):
+        _generation_in(database, connection, owner)
+    return owners
+
+
+def _replace_switched_versions(database, connection, before, after):
+    """Matches whose canonical raw version changed in this transaction get their rows re-derived (same transaction).
+    Returns ``(number of (match, kind) versions replaced, affected owners)``."""
+    switched = [key for key, sha in before.items() if sha is not None and after.get(key) != sha]
+    return len(switched), rederive_canonical(database, connection, switched)
+
+
 def _identity_maps(connection, source):
     """Source partner/member IDs -> server IDs (they differ only if another desktop imported the same people first)."""
     partners, members = {}, {}
@@ -195,11 +266,17 @@ def _duo_owners(db, settings):
     return sorted(owners)
 
 
-def _verify_table(database, source, name, table, key, rule, chunk_rows, partners, members):
+def _verify_table(database, source, name, table, key, rule, chunk_rows, partners, members, other=frozenset()):
     columns = _columns(source, name, table)
     missing = differing = newer = provenance = kept_server = 0
+    kind = import_verify.KIND_OF.get(name)
     for _, rows in _stream(source, name, columns, key, chunk_rows):
         rows = _translate(name, rows, partners, members)
+        if kind and other:
+            # The server's canonical version of these matches is another raw version: their rows are verified by
+            # re-derivation from the server's bytes (canonical_versions), not against the source's version.
+            newer += sum((row["match_id"], kind) in other for row in rows)
+            rows = [row for row in rows if (row["match_id"], kind) not in other]
         if name == "teammate_accounts":
             for row in rows:
                 row["partner_id"] = partners.get(row["partner_id"], row["partner_id"])
@@ -358,6 +435,9 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
             chunks, seen, changed = (done["chunks_done"], done["rows_seen"], done["rows_inserted"]) if done else (0, 0, 0)
             resumed_at = chunks
             columns = _columns(db, name, table)
+            other = (import_verify.other_versions(database, db)
+                     if name in import_verify.KIND_OF else set())  # server kept another version: do not mix
+            replaced = skipped = 0
             progress(f"Loading {name}" + (f" (resuming after chunk {chunks})" if chunks else "") + ".")
             for index, rows in _stream(db, name, columns, key, chunk_rows, skip_chunks=chunks):
                 if cancel():
@@ -368,8 +448,21 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
                 if name == "raw_responses":
                     for row in rows:
                         row["import_batch_id"] = batch_id
+                if other:
+                    kept = [row for row in rows if (row["match_id"], import_verify.KIND_OF[name]) not in other]
+                    skipped += len(rows) - len(kept)
+                else:
+                    kept = rows
                 with database.transaction() as connection:
-                    changed += _merge(database, connection, table, rows, rule, key)
+                    if name == "resources":
+                        keys = [(row["match_id"], row["kind"]) for row in rows]
+                        before = import_verify.resource_versions(connection, keys)
+                        changed += _merge(database, connection, table, rows, rule, key)
+                        count, _ = _replace_switched_versions(
+                            database, connection, before, import_verify.resource_versions(connection, keys))
+                        replaced += count
+                    elif kept:
+                        changed += _merge(database, connection, table, kept, rule, key)
                     seen += len(rows)
                     chunks = index + 1
                     _record_progress(database, connection, digest, name, chunks, seen, changed, False)
@@ -377,7 +470,9 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
             with database.transaction() as connection:
                 _record_progress(database, connection, digest, name, chunks, seen, changed, True)
             load[name] = {"rows_seen": seen, "rows_inserted_or_updated": changed,
-                          **({"resumed_after_chunk": resumed_at} if resumed_at else {})}
+                          **({"resumed_after_chunk": resumed_at} if resumed_at else {}),
+                          **({"versions_replaced": replaced} if replaced else {}),
+                          **({"rows_of_other_server_versions_skipped": skipped} if skipped else {})}
         report["stages"]["load"] = load
 
         progress("Regenerating teammate appearances, aliases and recurring groups from raw details.")
@@ -385,6 +480,14 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
         duo_owners = _duo_owners(db, settings)
         report["stages"]["teammates"] = {f"owner{index}": teammates.regenerate(database, owner, cancel=cancel)
                                          for index, owner in enumerate(duo_owners)}
+        # Other accounts' Duo Lab indexes may have been invalidated by a version switch (now or in an interrupted
+        # earlier run); regeneration is incremental, so owners with nothing pending cost one query.
+        with database.read() as connection:
+            t = schema.teammate_accounts
+            others = sorted({tuple(row) for row in connection.execute(select(t.c.owner_puuid, t.c.region).distinct())}
+                            - set(duo_owners))
+        for owner in others:
+            teammates.regenerate(database, owner, cancel=cancel)
         progress("Verifying the Duo Lab index on the source's match cohort and the server's full history.")
         duo = {}
         for index, owner in enumerate(duo_owners):
@@ -397,11 +500,20 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
         with database.read() as connection:
             partners, members = _identity_maps(connection, db)
         verify = {}
+        other = import_verify.other_versions(database, db)
         for name, table, key, rule in PLAN:
             if name in present:
-                verify[name] = _verify_table(database, db, name, table, key, rule, chunk_rows, partners, members)
+                verify[name] = _verify_table(database, db, name, table, key, rule, chunk_rows, partners, members,
+                                             other)
                 if verify[name]["missing"] or verify[name]["differing"]:
                     fail(f"{name}: {verify[name]['missing']} missing and {verify[name]['differing']} differing rows.")
+        source_matches = [row[0] for row in db.execute("SELECT match_id FROM resources WHERE status = 'stored'")]
+        verify["canonical_versions"] = {"source_matches_on_other_server_versions": len({m for m, _ in other}),
+                                        **import_verify.normalized_consistency(database, source_matches)}
+        if verify["canonical_versions"]["inconsistent_matches"]:
+            bad = verify["canonical_versions"]["inconsistent_matches"]
+            fail(f"{len(bad)} matches have normalized rows that do not derive from their canonical raw version "
+                 f"(e.g. {bad[0]}).")
         verify["raw_responses_integrity"] = _verify_raw(database, 200)
         if verify["raw_responses_integrity"]["checksum_failures"]:
             fail("Raw responses failed checksum verification in the target.")
@@ -415,7 +527,10 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
             if not regression["cohort"]["archive_valid"] or not regression["cohort"]["identical_to_source"]:
                 fail("Regression checks on the server's rows for the source's cohort differ from the source.")
             same, source_count, server_count = import_verify.owner_cohorts_equal(database, db, account)
-            if same:
+            if same and other:
+                regression["server"] = (f"not comparable: the server holds other (newer) canonical versions of "
+                                        f"{len({m for m, _ in other})} source matches")
+            elif same:
                 progress("Recomputing the regression checks directly from the server database.")
                 with database.read() as connection:
                     target_checks = {key: value["observed"] for key, value in
@@ -440,6 +555,38 @@ def import_archive(source: Path, database, workdir: Path, *, settings: Settings 
             counts={name: value.get("rows_seen") for name, value in load.items() if isinstance(value, dict)},
             report={k: v for k, v in report.items() if k not in ("stages",)}))
     return _finish(report, started)
+
+
+def repair_canonical(database, *, apply=False, progress=lambda message: None):
+    """Find matches whose normalized rows do not derive from their canonical raw version (left by imports before
+    0.6.0.dev3, which did not re-derive rows when a resource switched versions) and, with ``apply=True``, replace them
+    with rows re-derived from the canonical raw bytes. Raw responses and resources are never changed. Returns a
+    report; a second check after the repair must find nothing."""
+    from riftlab.server import teammates
+    with database.read() as connection:  # the check itself only reads
+        match_ids = connection.execute(select(schema.resources.c.match_id).where(
+            schema.resources.c.status == "stored").distinct()).scalars().all()
+    progress(f"Re-deriving normalized rows of {len(match_ids)} matches from their canonical raw versions.")
+    found = import_verify.normalized_consistency(database, match_ids)
+    report = {"matches_checked": found["matches_checked"], "inconsistent_matches": found["inconsistent_matches"],
+              "applied": False}
+    bad = found["inconsistent_matches"]
+    if not apply or not bad:
+        return report
+    owners = set()
+    for start in range(0, len(bad), 50):  # each batch is one transaction: rows, Duo invalidation and generations
+        part = bad[start:start + 50]
+        with database.transaction() as connection:
+            owners |= rederive_canonical(database, connection, [(m, k) for m in part for k in ("detail", "timeline")])
+    with database.read() as connection:
+        t = schema.teammate_accounts
+        duo_owners = sorted({tuple(row) for row in connection.execute(select(t.c.owner_puuid, t.c.region).distinct())})
+    report["teammates"] = {f"owner{index}": teammates.regenerate(database, owner)
+                           for index, owner in enumerate(duo_owners)}
+    report["owners_invalidated"] = len(owners)
+    after = import_verify.normalized_consistency(database, bad)
+    report.update(applied=True, repaired=len(bad), inconsistent_after=after["inconsistent_matches"])
+    return report
 
 
 def _snapshot_digest(workdir, digest):
