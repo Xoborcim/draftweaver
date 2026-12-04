@@ -29,14 +29,15 @@ INCLUDE = [
     "deploy/Dockerfile", "deploy/staging/compose.staging.yml", "deploy/staging/staging.env",
     "deploy/staging/*.sh", "deploy/staging/README.md", "docs/selfhosted/*.md",
 ]
-EXCLUDE_PARTS = {"__pycache__", "node_modules", "dist", "ui", "staging-secrets", "staging-backups", "reports", "secrets"}
-FORBIDDEN_SUFFIXES = {".sqlite3", ".sqlite", ".db", ".parquet", ".zip", ".csv", ".dpapi", ".key", ".env.local", ".pyc"}
+EXCLUDE_PARTS = {"__pycache__", "node_modules", "dist", "ui", "staging-secrets", "staging-backups", "staging-imports",
+                 "staging-config", "reports", "secrets"}
+FORBIDDEN_SUFFIXES = {".sqlite3", ".sqlite", ".db", ".parquet", ".zip", ".csv", ".dpapi", ".key", ".env.local", ".pyc", ".gpg", ".asc", ".dump"}
 LF_SUFFIXES = {".sh", ".yml", ".yaml", ".env", ".py", ".md", ".toml", ".pem", ""}
 AUDIT = {
     "Riot API key": re.compile(r"RGAPI-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"),
     "real match ID": re.compile(r"\b(?:NA1|EUW1|EUN1|KR|BR1|LA1|LA2|OC1|TR1|RU|JP1|SG2|TW2|VN2|ME1)_\d{9,}\b"),
     "PUUID-like literal": re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{78}(?![A-Za-z0-9_-])"),
-    "private key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    "private key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----"),
     "player key": re.compile(r"\bpl-[0-9a-f]{24}\b"),
 }
 # Test-only fake values that the audit must not flag (they appear in sanitizer code and are not real secrets).

@@ -15,7 +15,7 @@ definitions run on SQLite. Population-level meta tables are reserved for later a
 """
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, Float, ForeignKeyConstraint, Index, Integer, JSON,
-                        LargeBinary, MetaData, PrimaryKeyConstraint, String, Table, Text, text)
+                        LargeBinary, MetaData, PrimaryKeyConstraint, String, Table, Text, UniqueConstraint, text)
 
 NAMING = {"ix": "ix_%(table_name)s_%(column_0_name)s", "uq": "uq_%(table_name)s_%(column_0_name)s",
           "fk": "fk_%(table_name)s_%(column_0_name)s", "pk": "pk_%(table_name)s"}
@@ -137,3 +137,147 @@ timeline_deaths = Table(
 ARCHIVE_TABLES = {"accounts": accounts, "discoveries": discoveries, "raw_responses": raw_responses,
                   "resources": resources, "matches": matches, "participants": participants,
                   "timeline_frames": timeline_frames, "timeline_deaths": timeline_deaths}
+
+# Tables created by the baseline revision (s0001). Later revisions create their own tables explicitly.
+BASELINE_TABLES = ("server_settings", "worker_heartbeat", "job_queue", "archive_import_batches", "archive_accounts",
+                   "archive_discoveries", "archive_raw_responses", "archive_resources", "archive_matches",
+                   "archive_participants", "archive_timeline_frames", "archive_timeline_deaths")
+
+# === M2: central historical archive ===========================================================================
+# Source records (irreplaceable; imported and kept) versus derived records (regenerated from verified sources and
+# never imported from a desktop cache) are marked per table. Desktop-private data (replay notes, training goals,
+# bookmarks, favorites, overlay settings, live samples, local credentials, free-text partner notes) has no table here.
+
+scans = Table(  # source: synchronization cursors per account and scope
+    "archive_scans", metadata,
+    Column("puuid", String(100), nullable=False), Column("region", String(16), nullable=False),
+    Column("scope", String(40), nullable=False), Column("offset", Integer, nullable=False),
+    Column("end_time", BigInteger), Column("state", String(16), nullable=False),
+    PrimaryKeyConstraint("puuid", "region", "scope"),
+)
+scan_pages = Table(  # source: page digests that make interrupted scans resumable without duplicates
+    "archive_scan_pages", metadata,
+    Column("puuid", String(100), nullable=False), Column("region", String(16), nullable=False),
+    Column("scope", String(40), nullable=False), Column("digest", String(64), nullable=False),
+    PrimaryKeyConstraint("puuid", "region", "scope", "digest"),
+)
+teammate_accounts = Table(  # source: stable partner identifiers (preferences refer to them)
+    "archive_teammate_accounts", metadata,
+    Column("partner_id", String(48), primary_key=True), Column("owner_puuid", String(100), nullable=False),
+    Column("region", String(16), nullable=False), Column("teammate_puuid", String(100), nullable=False),
+    UniqueConstraint("owner_puuid", "region", "teammate_puuid", name="uq_archive_teammate_accounts_owner"),
+)
+teammate_preferences = Table(  # source, owner-private: explicit choices; free-text notes stay on the desktop
+    "archive_teammate_preferences", metadata,
+    Column("partner_id", String(48), primary_key=True),
+    Column("confirmed", Integer, nullable=False, server_default=text("0")),
+    Column("friend", Integer, nullable=False, server_default=text("0")),
+    Column("favorite", Integer, nullable=False, server_default=text("0")),
+    Column("hidden", Integer, nullable=False, server_default=text("0")),
+    Column("excluded", Integer, nullable=False, server_default=text("0")),
+    Column("communication", Integer), Column("teamwork", Integer), Column("enjoyment", Integer),
+)
+teammate_appearances = Table(  # derived from raw match details; regenerated, verified against the source
+    "archive_teammate_appearances", metadata,
+    Column("partner_id", String(48), nullable=False), Column("match_id", String(40), nullable=False),
+    Column("participant_id", Integer, nullable=False),
+    PrimaryKeyConstraint("partner_id", "match_id"),
+)
+Index("ix_archive_teammate_appearances_match", teammate_appearances.c.match_id, teammate_appearances.c.partner_id)
+teammate_aliases = Table(  # derived: visible Riot ID observations with first/last seen times
+    "archive_teammate_aliases", metadata,
+    Column("partner_id", String(48), nullable=False), Column("riot_id", String(100), nullable=False),
+    Column("first_seen_ms", BigInteger), Column("last_seen_ms", BigInteger),
+    PrimaryKeyConstraint("partner_id", "riot_id"),
+)
+recurring_groups = Table(  # derived cache: recurring flex groups; rebuilt, never imported
+    "archive_recurring_groups", metadata,
+    Column("owner_puuid", String(100), nullable=False), Column("region", String(16), nullable=False),
+    Column("member_ids", Text, nullable=False), Column("games", Integer, nullable=False),
+    Column("last_seen_ms", BigInteger),
+    PrimaryKeyConstraint("owner_puuid", "region", "member_ids"),
+)
+team_members = Table(  # source: tracked friend accounts and owner-set role constraints
+    "archive_team_members", metadata,
+    Column("member_id", String(48), primary_key=True), Column("owner_puuid", String(100), nullable=False),
+    Column("owner_region", String(16), nullable=False), Column("member_puuid", String(100), nullable=False),
+    Column("member_region", String(16), nullable=False),
+    Column("role_locks", Text, nullable=False, server_default=text("'[]'")),
+    Column("excluded_roles", Text, nullable=False, server_default=text("'[]'")),
+    Column("preferred_roles", Text, nullable=False, server_default=text("'[]'")),
+    UniqueConstraint("owner_puuid", "owner_region", "member_puuid", "member_region", name="uq_archive_team_members_pair"),
+)
+team_owner_preferences = Table(  # source
+    "archive_team_owner_preferences", metadata,
+    Column("owner_puuid", String(100), nullable=False), Column("owner_region", String(16), nullable=False),
+    Column("role_locks", Text, nullable=False), Column("excluded_roles", Text, nullable=False),
+    Column("preferred_roles", Text, nullable=False),
+    PrimaryKeyConstraint("owner_puuid", "owner_region"),
+)
+rank_observations = Table(  # source: official, dated Riot rank observations only (no estimates)
+    "archive_official_rank_observations", metadata,
+    Column("member_id", String(48), nullable=False), Column("queue_id", Integer, nullable=False),
+    Column("tier", String(16), nullable=False), Column("division", String(4), nullable=False),
+    Column("observed_at_ms", BigInteger, nullable=False),
+    PrimaryKeyConstraint("member_id", "queue_id", "observed_at_ms"),
+)
+import_progress = Table(  # resumable imports: the last committed chunk per batch and table
+    "archive_import_progress", metadata,
+    Column("source_sha256", String(64), nullable=False), Column("table_name", String(48), nullable=False),
+    Column("chunks_done", Integer, nullable=False), Column("rows_seen", BigInteger, nullable=False),
+    Column("rows_inserted", BigInteger, nullable=False), Column("complete", Boolean, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("source_sha256", "table_name"),
+)
+owner_state = Table(  # cache generation per owner: bumped whenever the owner's source data changes
+    "archive_owner_state", metadata,
+    Column("owner_puuid", String(100), nullable=False), Column("region", String(16), nullable=False),
+    Column("generation", BigInteger, nullable=False), Column("matches", Integer, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("owner_puuid", "region"),
+)
+derived_summaries = Table(  # derived cache: one summary per owner match, keyed by source fingerprints
+    "derived_match_summaries", metadata,
+    Column("owner_key", String(64), nullable=False), Column("match_id", String(40), nullable=False),
+    Column("fingerprint", String(160), nullable=False), Column("started_ms", BigInteger),
+    Column("body", JSON, nullable=False),
+    PrimaryKeyConstraint("owner_key", "match_id"),
+)
+Index("ix_derived_match_summaries_date", derived_summaries.c.owner_key, derived_summaries.c.started_ms)
+derived_player_rows = Table(  # derived cache: archived co-players per owner match (player keys only)
+    "derived_player_rows", metadata,
+    Column("owner_key", String(64), nullable=False), Column("player_key", String(64), nullable=False),
+    Column("match_id", String(40), nullable=False), Column("participant_id", Integer, nullable=False),
+    Column("riot_id", String(100)), Column("champion_id", Integer), Column("champion_name", String(40)),
+    Column("role", String(16)), Column("same_team", Integer, nullable=False), Column("won", Integer),
+    Column("kills", Integer), Column("deaths", Integer), Column("assists", Integer), Column("cs", Integer),
+    Column("started_ms", BigInteger), Column("queue_id", Integer),
+    PrimaryKeyConstraint("owner_key", "player_key", "match_id"),
+)
+Index("ix_derived_player_rows_match", derived_player_rows.c.owner_key, derived_player_rows.c.match_id)
+derived_player_accounts = Table(  # salted player key -> PUUID; server-side only, never returned by the API
+    "derived_player_accounts", metadata,
+    Column("player_key", String(64), primary_key=True), Column("puuid", String(100), nullable=False),
+)
+analytics_cache = Table(  # derived cache: computed analytics results, invalid once the owner's generation changes
+    "derived_analytics_cache", metadata,
+    Column("owner_key", String(64), nullable=False), Column("kind", String(40), nullable=False),
+    Column("params_hash", String(64), nullable=False), Column("generation", BigInteger, nullable=False),
+    Column("derivation_version", Integer, nullable=False), Column("body", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("owner_key", "kind", "params_hash"),
+)
+
+ARCHIVE_TABLES.update({"scans": scans, "scan_pages": scan_pages, "teammate_accounts": teammate_accounts,
+                       "teammate_preferences": teammate_preferences, "team_members": team_members,
+                       "team_owner_preferences": team_owner_preferences,
+                       "official_rank_observations": rank_observations})
+DERIVED_ARCHIVE_TABLES = {"teammate_appearances": teammate_appearances, "teammate_aliases": teammate_aliases,
+                          "recurring_groups": recurring_groups}
+M2_TABLES = ("archive_scans", "archive_scan_pages", "archive_teammate_accounts", "archive_teammate_preferences",
+             "archive_teammate_appearances", "archive_teammate_aliases", "archive_recurring_groups",
+             "archive_team_members", "archive_team_owner_preferences", "archive_official_rank_observations",
+             "archive_import_progress", "archive_owner_state", "derived_match_summaries", "derived_player_rows",
+             "derived_player_accounts", "derived_analytics_cache")
+Index("ix_archive_resources_status", resources.c.kind, resources.c.status, resources.c.match_id)
+Index("ix_archive_discoveries_ordinal", discoveries.c.puuid, discoveries.c.region, discoveries.c.ordinal)

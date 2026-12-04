@@ -1,6 +1,47 @@
-# M2 implementation plan (not started)
+# M2 plan: central data migration, persistence and backups
 
-**Gate:** M2 starts only after the homelab staging run (`deploy/staging/smoke-test.sh`) reports `STAGING ACCEPTANCE: PASSED` with `failed: 0`, and its resource report has been reviewed against the targets in `deploy/staging/README.md`. Production is not created before M2's own staging pass.
+**Status (0.6.0.dev1):** implemented on branch `feature/m2-central-archive` from checkpoint `v0.5.0-m1`, awaiting the homelab staging acceptance run. Operations, privacy boundaries and backup semantics: `09-m2-operations.md`. M3 (authentication) does not start before M2 passes on the homelab. Production is not created before M2's own staging pass.
+
+**Gate (met):** 0.5.0.dev3 passed all 37 homelab smoke checks (host preflight 16/16, container 22/22).
+
+## Homelab measurements that shape M2 (0.5.0.dev3 run)
+
+| Measurement | Value | M2 consequence |
+| --- | --- | --- |
+| Host RAM available during the run | 6.04 → 5.84 → 5.56 GB | Worker stays at 512 MB; plaintext backup tmpfs capped at 384 MB in staging |
+| Idle memory: PostgreSQL / API / worker | 40 / 62 / 47 MB | Headroom for derived caches inside existing limits |
+| 400 queued jobs drained by one runner | 20 s | Job overhead negligible; work is dominated by imports and analytics |
+| 300-match synthetic import (dry run) | 24 s | Chunked, resumable central import with progress records |
+| Load average / CPU temperature under test | 1.84 / 78 °C | Expensive kinds exclusive and at bulk priority, gated by load and memory |
+
+Development-machine reference (Windows, embedded PostgreSQL 16; the homelab i7-2620M is expected to be roughly 2–3× slower):
+
+| Workload | Result |
+| --- | --- |
+| Isolated copy of the 546-match archive: verified central import | 94–101 s; 33/33 regression checks identical from PostgreSQL; Duo Lab regeneration identical; 20 surfaces identical (desktop 47 s, server 38 s) |
+| 550-match synthetic social fixture: import / repeat import | 65.4 s / 17.8 s (idempotent) |
+| Same: incremental derivation of 550 summaries / rerun | 8.1 s / 0 rebuilt |
+| Same: full analytics, cache miss / hit | 1.24 s / 0.027 s |
+| Same: 21-surface parity, desktop / server | 21.2 s / 33.4 s |
+| Same: encrypted backup with restore check (5.0 MB) / decrypt and isolated restore | 12.1 s / 4.0 s |
+
+Every staging run records the homelab figures in its `m2 timings` line.
+
+## Delivered in M2 vs deferred
+
+| Work item below | M2 status |
+| --- | --- |
+| 1 Central archive migration | Delivered (import pipeline, verification, resume); the production import itself waits for approval and a fresh backup |
+| 2 Duo Lab persistence | Delivered (source tables central, index regenerated incrementally) |
+| 3 Team Lab persistence | Delivered (members, owner preferences, official rank observations) |
+| 4 Tracked friend identities as server accounts | Deferred to M3 (needs authentication) |
+| 5–8 Desktop settings, training goals, bookmarks, notes | Stay local in M2; optional private sync designed in `09-m2-operations.md` §3, built after M3 |
+| 9 Live session records | Stay local; no telemetry upload |
+| 10–11 Backup service and verified restoration | Delivered (encrypted, GFS retention, ciphertext verify, isolated restore); production schedule not set |
+| 12 Server-side synchronization | Deferred: no new Riot collection without approval |
+| Incremental analytics and caching | Delivered (fingerprinted summaries, generation-keyed result cache) |
+
+The remainder of this document is the original plan, kept for reference.
 
 ## Hardware profile and what is already in place
 

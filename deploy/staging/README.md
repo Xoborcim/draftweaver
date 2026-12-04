@@ -1,118 +1,86 @@
-# Draftweaver/RiftLab staging deployment (homelab) — 0.5.0.dev3
+# Draftweaver/RiftLab staging deployment (homelab) — 0.6.0.dev1 (M2)
 
 Target: Dell Precision M4600, Debian 13, i7-2620M (2 cores / 4 threads), 7.6 GiB RAM, Docker 26.1.5, Compose 2.26.1.
 Staging lives in `/srv/services/draftweaver/staging` and listens on `127.0.0.1:8773` only.
 
 **Staging uses synthetic data and fake credentials only.** It never receives the real Riot key, the production
 archive or exports. The worker has no internet route, so no Riot request is possible. Nothing here creates the
-production environment.
+production environment, and no production backup is scheduled.
 
 ## Status
 
-**dev3 passed the homelab acceptance run: 37/37 smoke checks, host preflight 16/16, container preflight 22/22**
-(see `docs/selfhosted/07-m1-operations.md`, "M1 homelab validation"). M1 closeout adds `ensure-staging-dirs.sh`, which
-creates `reports/` (mode 700) on a fresh extraction; every entry point calls it.
+* M1 (0.5.0.dev3, tag `v0.5.0-m1`) passed on the homelab: 37/37 smoke checks, host preflight 16/16, container 22/22.
+* **0.6.0.dev1 (M2) is ready for its homelab acceptance run.** M3 (authentication) starts only after it passes.
 
-## What changed in dev3: tmpfs ownership
+## What is new in 0.6.0.dev1 (M2)
 
-dev2 fixed secret ownership (all host and migrate/API/worker preflight checks passed on the homelab), but the tools
-container's `/work` tmpfs was mounted root-owned on Linux, hiding the image's `/work` (owned by the deployment user).
-Preflight correctly refused: `Directory /work is not writable by UID 1000 (owned by UID 0)`. dev3 mounts it as
+* Schema `s0002_central_archive` (applied automatically by the `migrate` container; additive, existing rows kept):
+  central archive, Duo Lab and Team Lab tables, import progress, derived analytics caches.
+* Worker jobs `archive_import`, `derive_analytics`, `analytics_warm` and `backup` (one expensive job at a time, bulk
+  priority, paused under load). No new API endpoints: archive and analytics data stay unreachable until M3.
+* Encrypted backups: the image now contains the PostgreSQL 16 client (`pg_dump`, `pg_restore`, from the official
+  PostgreSQL apt repository) and `gnupg`. Recovery points are encrypted to a **public** key; the private key never
+  comes to the homelab. Details: `docs/selfhosted/09-m2-operations.md`.
+* New host directories, created by `ensure-staging-dirs.sh` (mode 700, deployment user): `staging-backups/`
+  (encrypted recovery points, `/backups`), `staging-imports/` (synthetic archives, read-only `/imports`),
+  `staging-config/` (non-secret configuration, read-only `/run/config`).
+* The worker gets a private `/work` tmpfs (`STAGING_WORK_TMPFS`, default 384m, mode 0700, your UID/GID) where
+  plaintext dumps exist only while a backup runs.
+* The smoke test keeps all M1 checks and adds M2 checks: worker import/derive/warm/backup jobs, backup storage scans,
+  and `riftlab-server m2-acceptance` (import, idempotency, regression from PostgreSQL, Duo/Team parity, caches,
+  privacy, backup → verify → decrypt and restore into a new database → tamper detection → retention) in a temporary
+  database that is dropped afterwards.
 
-```yaml
-tmpfs:
-  - "/tmp"
-  - "/work:size=512m,uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0750"
-```
+Optional: put your own staging **public** key in `staging-config/backup-public-key.asc` to have the worker's backup
+job encrypt to it (you can then test decryption off-server). Without it, the smoke test uses a throwaway key whose
+private half is discarded immediately. To write recovery points to the exFAT backup disk instead of
+`staging-backups/`, set `STAGING_BACKUP_DIR=/srv/storage/homelab_backups/draftweaver/staging` in `staging.env`; the
+filesystem must be mounted writable for UID/GID 1000 (e.g. `uid=1000,gid=1000,umask=077`).
 
-using the same IDs from `staging.ids.env` (not a hard-coded 1000). Nothing else about identity changed. Added checks:
-host preflight verifies the rendered Compose tmpfs options; container preflight explains a root-owned tmpfs, rejects
-world-writable private directories (`/work`, `/data`, `/backups`; `/tmp` keeps Docker's sticky 1777) and checks the
-worker's `/backups` bind mount when it is mounted; the smoke test adds two checks (37 in total). A full audit of every
-writable path is in `docs/selfhosted/07-m1-operations.md` ("Container filesystem ownership audit").
+## Identity and secret ownership (unchanged since dev2/dev3)
 
-## Secret ownership (since dev2)
+* `init-staging-secrets.sh` creates the fake secrets as the **deployment user** (never root), mode 0600 in a 0700
+  folder, and records that user's numeric IDs in `staging.ids.env`.
+* The image is built with those IDs and every app container runs as `${RIFTLAB_UID}:${RIFTLAB_GID}`; tmpfs mounts use
+  the same IDs. PostgreSQL keeps the official image's own non-root `postgres` user.
+* Preflight (`preflight.sh`, and `riftlab-server preflight` in every container) checks identity, ownership, modes,
+  per-role secrets and writable directories, including the worker's `/backups` and `/work` mounts, and fails with the
+  exact fix. Nothing is world-writable; TLS verification is never disabled.
 
-dev1 failed because the image ran as UID 999 while the 0600 secret files belonged to the host user (UID 1000).
-Compose file-based secrets are bind mounts: they keep the host file's owner and mode, and Compose's `uid`/`gid`/
-`mode` secret options do not change them outside Swarm. dev2 makes the identity explicit:
+## 1. Upgrade from dev3 (Grobert: start here)
 
-* `init-staging-secrets.sh` creates the secrets as the **deployment user** (whoever runs it; never root), mode 0600 in a
-  0700 folder, and records that user's numeric IDs in `staging.ids.env` (`RIFTLAB_UID`, `RIFTLAB_GID`).
-* The image is **built** with those IDs (fresh volumes get matching ownership) and the migrate, API, worker and tools
-  containers **run** as `${RIFTLAB_UID}:${RIFTLAB_GID}`. Compose refuses to start if the IDs are missing.
-* PostgreSQL keeps the official image's model: its entrypoint reads `POSTGRES_PASSWORD_FILE` as root during first
-  initialization, then runs the server as its own non-root `postgres` user.
-* The application's strict check is unchanged: a secret readable by group or others is rejected.
-* **Preflight** (`preflight.sh`, plus `riftlab-server preflight` inside every container, which also runs automatically
-  before `migrate`, `api` and `worker`) checks identity, ownership, modes, required and forbidden secrets per role, and
-  writable directories. It fails with the exact fix before anything touches the database.
-* Image builds retry pip downloads (8 retries, 60 s timeout, up to 3 install attempts) with TLS verification on.
-
-Trade-offs: the image is tied to one UID/GID per host (rebuild if the deployment user changes); in return there is no
-root entrypoint, no secret copying and no permission loosening. A root entrypoint that copies secrets into tmpfs and
-drops privileges was considered and not needed, because a matching runtime identity satisfies every requirement.
-Production (`deploy/compose.yml`, `deploy/init-secrets.sh`) uses the same model.
-
-## 1. Upgrade from the failed dev2 run (Grobert: start here)
-
-**No volume deletion is needed.** The dev2 volumes are compatible:
-
-* `draftweaver-staging-workerdata` was created by the dev2 image with your UID/GID (preflight confirmed it).
-* `draftweaver-staging-pgdata` probably does not exist yet (the run stopped at container preflight, before
-  PostgreSQL started). If it does, it was initialized with the dev2 `staging-secrets/postgres_password`: keep that
-  folder (and `staging.ids.env`) and the database is reused as is; migrations are idempotent. Check with
-  `docker volume ls --filter name=draftweaver-staging`.
-* The tmpfs mounts are recreated on every container start, so nothing persists from the failure.
+No volume deletion is needed: `migrate` upgrades the staging database from `s0001_baseline` to `s0002_central_archive`
+in place.
 
 ```sh
 cd /srv/services/draftweaver/staging/deploy/staging
 docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env --profile tools down --remove-orphans
 cd /srv/services/draftweaver
-mv staging staging-dev2                                   # keep dev2 for reference; its secrets are reused below
+mv staging staging-dev3                                   # keep dev3; its identity and fake secrets are reused
 ```
 
-Then verify and unpack dev3 (section 2), and carry the dev2 identity and fake secrets over instead of running init:
+Verify and unpack 0.6.0.dev1 (section 2), then carry the dev3 identity and fake secrets over:
 
 ```sh
-cp -p staging-dev2/deploy/staging/staging.ids.env staging/deploy/staging/
-cp -a staging-dev2/deploy/staging/staging-secrets staging/deploy/staging/     # -a keeps owner, mode 700/600
-cp -a staging-dev2/deploy/staging/staging-backups staging/deploy/staging/
-cd staging/deploy/staging && ./preflight.sh --host-only                          # now 16 checks, all "ok"
-./ensure-staging-dirs.sh && ./smoke-test.sh 2>&1 | tee reports/last-run.txt
+cp -p staging-dev3/deploy/staging/staging.ids.env staging/deploy/staging/
+cp -a staging-dev3/deploy/staging/staging-secrets staging/deploy/staging/     # -a keeps owner, mode 700/600
+[ -d staging-dev3/deploy/staging/staging-backups ] && cp -a staging-dev3/deploy/staging/staging-backups staging/deploy/staging/
+cd staging/deploy/staging && ./ensure-staging-dirs.sh && ./preflight.sh --host-only
+./smoke-test.sh 2>&1 | tee reports/last-run.txt          # rebuilds the image (adds the PostgreSQL client and gnupg)
 ```
 
-If you prefer a completely fresh synthetic database instead, run `./cleanup.sh --purge` in `staging-dev2/deploy/staging`
-first and follow sections 2–4 (new secrets). Optional: `docker image rm draftweaver-staging-server:0.5.0-dev2`.
+Fresh install instead: sections 2–4. Rollback to dev3: section 7.
 
-## 1b. Upgrade the failed dev1 deployment (only if dev1 is still installed)
+## 2. Copy and verify the package
 
-The dev1 volumes hold no useful data (synthetic staging only, migrations never ran). `draftweaver-staging-workerdata`
-was created by the dev1 image and is owned by UID 999, so it **must** be recreated. `draftweaver-staging-pgdata` was
-initialized with dev1's password file; it could be reused only together with the old `staging-secrets/` folder. For
-a clean acceptance run, **start a fresh synthetic staging database**. Only `draftweaver-staging-*` objects are touched:
+Copy `draftweaver-staging-0.6.0.dev1-<commit>.tar.gz` and its `.sha256` to `/srv/services/draftweaver/`, then:
 
 ```sh
 cd /srv/services/draftweaver
-mv staging staging-dev1-failed                         # keep dev1 files, fake secrets and reports for reference
-cd staging-dev1-failed/deploy/staging
-docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env down --remove-orphans
-docker volume rm draftweaver-staging-workerdata draftweaver-staging-pgdata
-docker image rm draftweaver-staging-server:0.5.0-staging     # optional: the dev1 image is no longer used
-docker network ls --filter name=draftweaver-staging          # should list nothing (Compose removed them)
-```
-
-Keep the dev1 package file (`draftweaver-staging-0.5.0.dev1-c92d6f8.tar.gz`) for reproducibility.
-
-## 2. Copy and verify the dev3 package
-
-Copy `draftweaver-staging-0.5.0.dev3-<commit>.tar.gz` and its `.sha256` to `/srv/services/draftweaver/`, then:
-
-```sh
-cd /srv/services/draftweaver
-sha256sum -c draftweaver-staging-0.5.0.dev3-*.tar.gz.sha256          # must print: OK
-mkdir staging && tar -xzf draftweaver-staging-0.5.0.dev3-*.tar.gz -C staging --strip-components=1
+sha256sum -c draftweaver-staging-0.6.0.dev1-*.tar.gz.sha256          # must print: OK
+mkdir staging && tar -xzf draftweaver-staging-0.6.0.dev1-*.tar.gz -C staging --strip-components=1
 cd staging && sha256sum -c SHA256SUMS --quiet && echo "contents verified"
+```
 ```
 
 ## 3. Create fake secrets and check ownership
@@ -137,8 +105,8 @@ cd /srv/services/draftweaver/staging/deploy/staging
 ```
 
 It runs the host preflight, builds the image for your UID/GID (3–8 minutes on the i7-2620M the first time), runs the
-container preflight for migrate, API, worker and tools under their real identity, starts the stack, runs 37 checks,
-measures resources for about 3 minutes and leaves the stack running. Later runs: `./smoke-test.sh --no-build`.
+container preflight for migrate, API, worker and tools under their real identity, starts the stack, runs about 61
+checks (37 from M1, 24 for M2), measures resources for about 3 minutes and leaves the stack running. Later runs: `./smoke-test.sh --no-build`.
 Requirements: `curl`, `python3`, `stat` (standard on Debian 13).
 
 ### Expected successful output (shape; timings and figures vary)
@@ -150,7 +118,7 @@ PASS  container preflight: image user, volume ownership, migrate/api/worker/tool
 PASS  stack ready after 35 s (cold start)
 PASS  postgres accepts connections
 PASS  migrate container exited 0
-PASS  schema at s0001_baseline
+PASS  schema at s0002_central_archive
 PASS  GET /v1/health
 PASS  GET /v1/ready (database, migrations, worker)
 PASS  worker heartbeat fresh
@@ -181,14 +149,40 @@ PASS  graceful worker shutdown (2 s, exit 0, heartbeat 'stopped')
 PASS  warm restart of the whole stack (20 s)
 PASS  database persisted across restarts (… jobs)
 PASS  300-match synthetic import verified (… s; matches, raw-checksum failures: 300 0)
+PASS  worker archive_import job verified (… s)
+PASS  import job refuses paths outside /imports
+PASS  worker derive_analytics job (… s, … matches derived)
+PASS  worker analytics_warm job (… s)
+PASS  worker backup job: encrypted recovery point staging-…Z (… s, ciphertext verified, ephemeral key)
+PASS  backup storage holds only ciphertext, manifests, checksums and markers
+PASS  no credentials in backup storage
+PASS  m2: central import of 120-match social fixture verified (…)
+PASS  m2: regression checks recomputed from the server database identical to source (33 checks)
+PASS  m2: Duo Lab teammate data regenerated identical to source (…)
+PASS  m2: repeat import is idempotent (verified, no duplicates) (…)
+PASS  m2: source archive unchanged by import
+PASS  m2: desktop SQLite and server PostgreSQL analytics identical (21 surfaces; differing: none)
+PASS  m2: derived summaries built incrementally (…)
+PASS  m2: analytics cache: miss, hit, explicit invalidation (…)
+PASS  m2: private desktop notes absent from the server database
+PASS  m2: teammate preferences carry no notes column
+PASS  m2: backup tools present (gpg, pg_dump 16, pg_restore 16)
+PASS  m2: encrypted recovery point created with restore check (…)
+PASS  m2: ciphertext integrity verified without the private key
+PASS  m2: decrypted restore into a new isolated database matches the manifest (riftlab_restore_… (dropped), … s)
+PASS  m2: live database untouched by backup and restore
+PASS  m2: tampered recovery point is detected
+PASS  m2: retention keeps the newest verified point (…)
+m2 timings: {...}
 ## Resource measurements …
-passed: 37   failed: 0
+passed: 61   failed: 0
 STAGING ACCEPTANCE: PASSED
 ```
 
 (The numbers 1000 and 999 are examples; yours are whatever `staging.ids.env` and the postgres image use.)
 
-Send back `reports/smoke-<timestamp>.md` and `reports/preflight-<timestamp>.log`. They contain host, architecture,
+Send back `reports/smoke-<timestamp>.md`, `reports/m2-acceptance-<timestamp>.json` and
+`reports/preflight-<timestamp>.log`. They contain host, architecture,
 OS, Docker versions, UIDs, results and measurements, and no secrets. Staging passes only with `failed: 0`.
 
 ### Resource acceptance targets
@@ -200,6 +194,8 @@ OS, Docker versions, UIDs, results and measurements, and no secrets. Staging pas
 | Cold start | Stack ready < 120 s after `up` (image already built) |
 | 400-job drain | No container above 80% of its memory limit; host keeps > 1 GiB available |
 | 300-match import dry run | Completes in the 768 MB tools container |
+| M2 acceptance (120-match social fixture, incl. backup and restore) | Completes in the 768 MB tools container |
+| Worker import, derivation and backup jobs | Worker stays below its 512 MB limit (tmpfs use counts toward it) |
 | Disk | Image ≲ 450 MB; staging volumes ≲ 200 MB after tests |
 
 Limits live in `staging.env` (`STAGING_POSTGRES_MEM=1g`, `STAGING_API_MEM=512m`, `STAGING_WORKER_MEM=512m`, CPU shares).
@@ -228,6 +224,10 @@ docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.
 | Build: SSL or connection errors during pip install | Retried automatically (8 retries per download, 3 install attempts). Persistent failures: check DNS/time sync (`timedatectl`) and rerun; TLS verification is never disabled. |
 | `stack ready` fails | `docker compose … ps -a`, `logs migrate api worker`. A container exiting with code 78 printed preflight problems in its log. |
 | Worker `OOMKilled` | Raise `STAGING_WORKER_MEM` in `staging.env` and rerun. |
+| `backup` job: `RIFTLAB_BACKUP_PUBLIC_KEY` file missing | Expected without `staging-config/backup-public-key.asc`; the smoke test supplies a throwaway key. |
+| Backup: `pg_dump not found` or version mismatch | Rebuild the image (`./smoke-test.sh`); it installs `postgresql-client-16`. |
+| `/backups` not writable on the exFAT disk | Mount options must map files to UID/GID 1000 (`uid=1000,gid=1000,umask=077`). |
+| Backup: `The key file contains private key material` | Only a public key belongs on the homelab: `gpg --armor --export <fingerprint>`. |
 | `worker cannot reach the internet` fails | The worker must be on `draftweaver-staging-backend` only. |
 
 ## 7. Cleanup and rollback
@@ -239,5 +239,9 @@ cd /srv/services/draftweaver/staging/deploy/staging
 ```
 
 Everything is scoped to `draftweaver-staging`; nothing touches the other containers, their volumes or
-`/srv/services/draftweaver/production`. Return to dev1 for reproduction only: purge, then extract the dev1 package
-into a separate folder (it will fail the same way; that is expected).
+`/srv/services/draftweaver/production`.
+
+Rollback to dev3: `s0002` is forward-only and dev3 does not know it, so the dev3 stack cannot start on the upgraded
+database. Staging holds synthetic data only, so roll back with a fresh database: `./cleanup.sh --purge` in the
+0.6.0.dev1 folder, then `./smoke-test.sh` in `staging-dev3/deploy/staging` (dev3 image tag `0.5.0-dev3`). Encrypted
+recovery points in `staging-backups/` are kept by `cleanup.sh` either way.

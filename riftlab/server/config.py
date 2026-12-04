@@ -29,6 +29,11 @@ def _env(name, default=None):
     return value if value not in (None, "") else default
 
 
+def _path(name):
+    value = _env(name)
+    return Path(value) if value else None
+
+
 @dataclass(frozen=True)
 class ServerConfig:
     role: str
@@ -47,6 +52,11 @@ class ServerConfig:
     maintenance_window: str = ""         # "HH:MM-HH:MM" UTC when bulk jobs may run; empty = any time
     test_jobs: bool = False          # staging only: enables synthetic test job kinds
     staging: bool = False
+    environment: str = "development"     # names backup recovery points: staging, production, development
+    backup_dir: Path | None = None       # encrypted recovery points (exFAT mount on the homelab)
+    backup_public_key: Path | None = None  # OpenPGP public key (not a secret); the private key stays off-server
+    import_dir: Path | None = None       # read-only directory with desktop archives to import
+    work_dir: Path | None = None         # private scratch space (tmpfs or a 0700 directory) for plaintext dumps
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -81,7 +91,10 @@ class ServerConfig:
                    max_load_per_cpu=float(_env("MAX_LOAD_PER_CPU", "1.5")),
                    min_available_mb=int(_env("MIN_AVAILABLE_MB", "768")),
                    maintenance_window=_env("MAINTENANCE_WINDOW", ""),
-                   test_jobs=_env("ENABLE_TEST_JOBS", "0") == "1", staging=_env("STAGING", "0") == "1")
+                   test_jobs=_env("ENABLE_TEST_JOBS", "0") == "1", staging=_env("STAGING", "0") == "1",
+                   environment=_env("ENVIRONMENT", "staging" if _env("STAGING", "0") == "1" else "development"),
+                   backup_dir=_path("BACKUP_DIR"), backup_public_key=_path("BACKUP_PUBLIC_KEY"),
+                   import_dir=_path("IMPORT_DIR"), work_dir=_path("WORK_DIR"))
 
     @property
     def dialect(self):

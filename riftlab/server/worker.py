@@ -1,8 +1,9 @@
-"""Background worker (M1): heartbeat, persistent job queue, cancellation, retry and graceful shutdown.
+"""Background worker: heartbeat, persistent job queue, cancellation, retry and graceful shutdown.
 
-M1 job kinds are infrastructure checks only (``ping``, ``db_check``). Riot collection jobs arrive in M2; the worker is
-already the only process that can read the Riot key (``ServerConfig.riot_api_key``), and it reports only whether a key
-is configured, never the key itself.
+Job kinds: infrastructure checks (``ping``, ``db_check``) and the M2 data jobs in ``riftlab.server.jobs``
+(``archive_import``, ``derive_analytics``, ``analytics_warm``, ``backup``). Riot collection is not part of M2. The
+worker is the only process that can read the Riot key (``ServerConfig.riot_api_key``), and it reports only whether a
+key is configured, never the key itself.
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ log = logging.getLogger("riftlab.worker")
 RETRY_DELAYS = (30, 120, 600)
 CANCELLED = object()
 # Expensive kinds never run concurrently with each other, whatever the concurrency setting (M2 adds analytics kinds).
-EXCLUSIVE_KINDS = {"db_check", "derive_analytics", "meta_aggregate", "backfill", "backup", "slow_test"}
+EXCLUSIVE_KINDS = {"db_check", "archive_import", "derive_analytics", "analytics_warm", "meta_aggregate", "backfill",
+                   "backup", "slow_test"}
 
 
 class Worker:
@@ -40,7 +42,9 @@ class Worker:
         self.exclusive_lock = threading.Lock()
         self.exclusive_running = False
         self.throttle_reason = None
-        self.handlers = {"ping": self._ping, "db_check": self._db_check}
+        from riftlab.server.jobs import HANDLERS
+        self.handlers = {"ping": self._ping, "db_check": self._db_check,
+                         **{kind: (lambda job, handler=handler: handler(self, job)) for kind, handler in HANDLERS.items()}}
         if config.test_jobs:  # staging acceptance tests only; never enabled in production configuration
             self.handlers.update(fail_test=self._fail_test, log_test=self._log_test, slow_test=self._slow_test)
 

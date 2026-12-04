@@ -21,6 +21,8 @@ OWNER_RIOT_ID = "Staging Owner#TEST"
 OWNER_PUUID = "S" * 78
 START_MS = 1_790_000_000_000
 ROLES = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+# Recurring synthetic friends (``social=True``): fabricated PUUIDs and Riot IDs, never real players.
+FRIENDS = tuple((f"Synthetic Friend{index}", ("F" + str(index)) * 39) for index in range(1, 7))
 CHAMPIONS = ("Jhin", "Ashe", "Lulu", "Ahri", "Garen", "Leona", "Vi", "Caitlyn", "Orianna", "Darius", "Nami", "Kaisa",
              "LeeSin", "Thresh", "Ezreal", "Sylas", "Sett", "Lux", "Graves", "Morgana")
 
@@ -29,7 +31,7 @@ def settings_for(path: Path):
     return Settings(riot_id=OWNER_RIOT_ID, database=path)
 
 
-def _detail(match_id, number, rng, owner_role, queue):
+def _detail(match_id, number, rng, owner_role, queue, social=False):
     players = []
     picks = rng.sample(CHAMPIONS, 10)
     owner_won = rng.random() < 0.55
@@ -39,6 +41,9 @@ def _detail(match_id, number, rng, owner_role, queue):
         role = ROLES[index % 5]
         is_owner = index == ROLES.index(owner_role)
         puuid = OWNER_PUUID if is_owner else f"{number:06d}{index:02d}".ljust(78, "x")
+        name = "Staging Owner" if is_owner else f"Synthetic{index}"
+        if social and team == 100 and not is_owner and rng.random() < 0.55:
+            name, puuid = FRIENDS[(number + index) % len(FRIENDS)]
         won = owner_won if team == 100 else not owner_won
         players.append({
             "participantId": index + 1, "puuid": puuid, "teamId": team, "teamPosition": role, "individualPosition": role,
@@ -47,7 +52,9 @@ def _detail(match_id, number, rng, owner_role, queue):
             "totalMinionsKilled": rng.randint(20, 260) if role != "UTILITY" else rng.randint(5, 40),
             "neutralMinionsKilled": rng.randint(0, 20), "goldEarned": rng.randint(6000, 16000),
             "totalDamageDealtToChampions": rng.randint(4000, 40000),
-            "riotIdGameName": "Staging Owner" if is_owner else f"Synthetic{index}", "riotIdTagline": "TEST",
+            "riotIdGameName": name, "riotIdTagline": "TEST", "visionScore": rng.randint(5, 70),
+            "totalDamageTaken": rng.randint(8000, 40000), "damageDealtToObjectives": rng.randint(500, 15000),
+            "totalTimeSpentDead": rng.randint(0, 200),
         })
     info = {"queueId": queue, "mapId": 11, "gameMode": "CLASSIC", "gameVersion": "16.23.800.1000",
             "gameDuration": duration, "gameStartTimestamp": START_MS + number * 3_600_000,
@@ -74,8 +81,12 @@ def _timeline(detail, rng):
     return {"metadata": detail["metadata"], "info": {"frameInterval": 60_000, "frames": frames}}
 
 
-def build(path: Path, *, matches=24, seed=7):
-    """Create a synthetic SQLite archive at ``path`` (which must not exist). Returns a summary."""
+def build(path: Path, *, matches=24, seed=7, social=False):
+    """Create a synthetic SQLite archive at ``path`` (which must not exist). Returns a summary.
+
+    ``social=True`` adds recurring synthetic friends, Duo Lab teammate tables and preferences (including a private
+    free-text note that must never leave the desktop), Team Lab members with role settings, official rank
+    observations and synchronization cursors, so every migrated table has rows."""
     path = Path(path)
     if path.exists():
         raise FileExistsError(f"{path} already exists; fixtures never overwrite files.")
@@ -88,11 +99,50 @@ def build(path: Path, *, matches=24, seed=7):
         for number in range(1, matches + 1):
             match_id = f"ST1_{number:010d}"
             archive.enqueue(OWNER_PUUID, [match_id])
-            detail = _detail(match_id, number, rng, "BOTTOM" if number % 3 else "UTILITY", 420 if number % 4 else 440)
+            detail = _detail(match_id, number, rng, "BOTTOM" if number % 3 else "UTILITY", 420 if number % 4 else 440,
+                             social=social)
             archive.save(OWNER_PUUID, match_id, "detail", json.dumps(detail).encode())
             if number % 6:  # some matches deliberately have no timeline
                 archive.save(OWNER_PUUID, match_id, "timeline", json.dumps(_timeline(detail, rng)).encode())
-        counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-                  for table in ("matches", "participants", "raw_responses", "timeline_frames", "timeline_deaths")}
+        if social:
+            _social(db, archive, settings)
+        tables = ("matches", "participants", "raw_responses", "timeline_frames", "timeline_deaths")
+        if social:
+            tables += ("teammate_accounts", "teammate_appearances", "teammate_aliases", "teammate_preferences",
+                       "recurring_groups", "team_members", "official_rank_observations", "scans", "scan_pages")
+        counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in tables}
         validation = archive.validate()
     return {"path": str(path), "owner": OWNER_RIOT_ID, "counts": counts, "valid": validation["valid"]}
+
+
+def _social(db, archive, settings):
+    from riftlab.duo_store import change_preferences, discover_teammates
+    from riftlab.team import set_roles
+    discover_teammates(archive)
+    partners = dict(db.execute("SELECT t.teammate_puuid, t.partner_id FROM teammate_accounts t"))
+    first, second, third = (partners[puuid] for _, puuid in FRIENDS[:3])
+    change_preferences(archive, first, {"confirmed": 1, "friend": 1, "favorite": 1, "communication": 5,
+                                        "notes": "PRIVATE-DESKTOP-NOTE must stay local"})
+    change_preferences(archive, second, {"confirmed": 1, "teamwork": 4})
+    change_preferences(archive, third, {"hidden": 1})
+    owner_region = settings.region
+    with db:
+        for index, (name, puuid) in enumerate(FRIENDS[:2]):
+            friend = Archive(db, settings.model_copy(update={"riot_id": f"{name}#TEST"}))
+            friend.remember_account(Account(puuid=puuid, gameName=name, tagLine="TEST"))
+            member = f"friend-synthetic{index}"
+            db.execute("INSERT INTO team_members(member_id,owner_puuid,owner_region,member_puuid,member_region) "
+                       "VALUES (?,?,?,?,?)", (member, OWNER_PUUID, owner_region, puuid, owner_region))
+            stored = [row[0] for row in db.execute(
+                "SELECT p.match_id FROM participants p JOIN resources r USING(match_id) "
+                "WHERE p.puuid=? AND r.kind='detail' AND r.status='stored' ORDER BY p.match_id", (puuid,))]
+            friend._enqueue(puuid, stored)
+            db.executemany("INSERT INTO official_rank_observations VALUES (?,?,?,?,?)",
+                           [(member, 420, "GOLD", "II", START_MS + 86_400_000),
+                            (member, 420, "GOLD", "I", START_MS + 9 * 86_400_000),
+                            (member, 440, "SILVER", "I", START_MS + 2 * 86_400_000)])
+        db.execute("INSERT INTO scans(puuid,region,scope,offset,state) VALUES (?,?,'all',24,'exhausted')",
+                   (OWNER_PUUID, owner_region))
+        db.execute("INSERT INTO scan_pages VALUES (?,?,'all',?)", (OWNER_PUUID, owner_region, "0" * 64))
+    set_roles(archive, "self", ["BOTTOM"], ["JUNGLE"], ["UTILITY"])
+    set_roles(archive, "friend-synthetic0", ["UTILITY"], [], ["MIDDLE"])

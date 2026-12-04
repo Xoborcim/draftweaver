@@ -28,30 +28,7 @@ from riftlab.server.worker import Worker, cancel
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.fixture(scope="session")
-def postgres_url():
-    pgserver = pytest.importorskip("pixeltable_pgserver", reason="embedded PostgreSQL not installed (pip install .[pgtest])")
-    root = Path(tempfile.gettempdir()) / f"riftlab-pg-{uuid4().hex}"
-    server = pgserver.get_server(root, cleanup_mode="stop")
-    yield server.get_uri().replace("postgresql://", "postgresql+psycopg://")
-    shutil.rmtree(root, ignore_errors=True)
-
-
-@pytest.fixture(params=["sqlite", "postgresql"])
-def database(request, tmp_path):
-    if request.param == "sqlite":
-        url = f"sqlite:///{(tmp_path / 'server.sqlite3').as_posix()}"
-    else:
-        import psycopg
-        base = request.getfixturevalue("postgres_url")
-        name = "t_" + uuid4().hex[:12]
-        with psycopg.connect(base.replace("postgresql+psycopg://", "postgresql://"), autocommit=True) as admin:
-            admin.execute(f"CREATE DATABASE {name}")
-        url = base.rsplit("/", 1)[0] + "/" + name
-    db = Database(url)
-    migrate.upgrade(db)
-    yield db
-    db.dispose()
+# postgres_url and database fixtures live in tests/conftest.py (shared with the M2 tests).
 
 
 def config(db, role="worker", secrets=None, **extra):
@@ -63,13 +40,13 @@ def config(db, role="worker", secrets=None, **extra):
 # ---------------------------------------------------------------------------------------------- migrations
 
 def test_migrations_reach_head_and_match_declared_schema(database):
-    assert migrate.current(database) == migrate.head() == "s0001_baseline"
+    assert migrate.current(database) == migrate.head() == "s0002_central_archive"
     with database.read() as connection:
         context = MigrationContext.configure(connection, opts={
             "compare_type": False, "include_name": lambda name, kind, _parent: name != "server_alembic_version"})
         diff = compare_metadata(context, schema.metadata)
     assert diff == []  # a schema change without a migration fails here
-    assert migrate.upgrade(database) == "s0001_baseline"  # idempotent
+    assert migrate.upgrade(database) == "s0002_central_archive"  # idempotent
 
 
 # ------------------------------------------------------------------------------------------- dialect ops
@@ -593,11 +570,13 @@ def test_every_writable_mount_is_owned_by_runtime_user_and_checked(path):
             if target in pf.SHARED_TMP_DIRS:
                 continue  # Docker default 1777 (sticky): shared scratch space
             opts = dict(item.split("=", 1) for item in options.split(",") if "=" in item)
-            assert opts.get("uid") == "2001" and opts.get("gid") == "2002" and opts.get("mode") == "0750", entry
+            assert opts.get("uid") == "2001" and opts.get("gid") == "2002" and opts.get("mode") in ("0750", "0700"), entry
         for volume in service.get("volumes", []):
             target = volume.split(":")[1]
+            if volume.endswith(":ro"):  # read-only inputs (imports, non-secret configuration) are never writable dirs
+                assert target not in checked, (name, target)
+                continue
             assert target in checked, (name, target)
-            assert not volume.endswith(":ro") or target not in checked
 
 
 def test_preflight_explains_root_owned_tmpfs():
@@ -640,7 +619,7 @@ def test_dev3_scripts_check_tmpfs_and_backups():
     smoke = (ROOT / "deploy" / "staging" / "smoke-test.sh").read_text(encoding="utf-8")
     assert "tools /work tmpfs owned by" in smoke and "worker /backups bind mount writable" in smoke
     env = (ROOT / "deploy" / "staging" / "staging.env").read_text(encoding="utf-8")
-    assert "STAGING_IMAGE_TAG=0.5.0-dev3" in env
+    assert "STAGING_IMAGE_TAG=0.6.0-dev1" in env
     for path in (STAGING_COMPOSE, PRODUCTION_COMPOSE, ROOT / "deploy" / "Dockerfile"):
         text = path.read_text(encoding="utf-8")
         assert "mode=1777" not in text and "mode=0777" not in text and "chmod 777" not in text

@@ -6,7 +6,7 @@ migrated database drift apart.
 """
 from alembic import op
 
-from riftlab.server.db.schema import metadata
+from riftlab.server.db.schema import BASELINE_TABLES, metadata
 
 revision = "s0001_baseline"
 down_revision = None
@@ -15,7 +15,8 @@ depends_on = None
 
 
 def upgrade():
-    metadata.create_all(bind=op.get_bind())
+    # Only the tables that existed at this revision; later tables belong to later revisions.
+    metadata.create_all(bind=op.get_bind(), tables=[metadata.tables[name] for name in BASELINE_TABLES])
 
 
 def downgrade():

@@ -9,7 +9,19 @@ ARG RIFTLAB_UID=10001
 ARG RIFTLAB_GID=10001
 # Bounded network retries for flaky connections. TLS certificate verification stays enabled.
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_RETRIES=8 PIP_DEFAULT_TIMEOUT=60
+    PIP_RETRIES=8 PIP_DEFAULT_TIMEOUT=60 RIFTLAB_PG_BIN=/usr/lib/postgresql/16/bin
+# Backups (M2): pg_dump/pg_restore must match the PostgreSQL 16 server, so the client comes from the official
+# PostgreSQL apt repository (signed; postgresql-common's setup script installs its key). gnupg encrypts recovery
+# points to the off-server public key. Retries cover transient mirror failures; nothing disables verification.
+RUN for attempt in 1 2 3; do \
+        apt-get update && apt-get install -y --no-install-recommends postgresql-common gnupg ca-certificates \
+        && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
+        && apt-get install -y --no-install-recommends postgresql-client-16 && break; \
+        echo "apt install failed (attempt ${attempt}); retrying" >&2; sleep $((attempt * 15)); \
+    done \
+    && /usr/lib/postgresql/16/bin/pg_dump --version | grep -q ' 16\.' \
+    && gpg --version >/dev/null \
+    && rm -rf /var/lib/apt/lists/*
 RUN test "${RIFTLAB_UID}" -gt 0 && test "${RIFTLAB_GID}" -gt 0 \
     || { echo "RIFTLAB_UID and RIFTLAB_GID must be non-zero (never root)" >&2; exit 1; }; \
     getent group "${RIFTLAB_GID}" >/dev/null || groupadd --system --gid "${RIFTLAB_GID}" riftlab; \

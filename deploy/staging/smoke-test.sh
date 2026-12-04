@@ -11,6 +11,7 @@ COMPOSE=(docker compose -p "$PROJECT" -f compose.staging.yml --env-file staging.
 IMAGE="draftweaver-staging-server:$(sed -n 's/^STAGING_IMAGE_TAG=//p' staging.env)"
 RUN_UID=$(sed -n 's/^RIFTLAB_UID=//p' staging.ids.env 2>/dev/null); RUN_GID=$(sed -n 's/^RIFTLAB_GID=//p' staging.ids.env 2>/dev/null)
 PORT=$(grep -E '^STAGING_PORT=' staging.env | cut -d= -f2); PORT=${PORT:-8773}
+BACKUP_HOST=$(sed -n 's/^STAGING_BACKUP_DIR=//p' staging.env); BACKUP_HOST=${BACKUP_HOST:-./staging-backups}
 BASE="http://127.0.0.1:${PORT}"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 REPORT="reports/smoke-${STAMP}.md"
@@ -84,7 +85,7 @@ if wait_ready 240; then pass "stack ready after $((SECONDS - start)) s (cold sta
 log ""; log "## Database and API"
 check "postgres accepts connections" "${COMPOSE[@]}" exec -T postgres pg_isready -U riftlab_staging -d riftlab_staging
 [ "$(docker inspect -f '{{.State.ExitCode}}' draftweaver-staging-migrate 2>/dev/null)" = 0 ] && pass "migrate container exited 0" || fail "migrate container exited 0"
-[ "$(sql 'SELECT version_num FROM server_alembic_version' | tr -d '[:space:]')" = s0001_baseline ] && pass "schema at s0001_baseline" || fail "schema at s0001_baseline"
+[ "$(sql 'SELECT version_num FROM server_alembic_version' | tr -d '[:space:]')" = s0002_central_archive ] && pass "schema at s0002_central_archive" || fail "schema at s0002_central_archive"
 [ "$(curl -s "$BASE/v1/health" | json 'd["status"]')" = ok ] && pass "GET /v1/health" || fail "GET /v1/health"
 ready=$(curl -s "$BASE/v1/ready")
 [ "$(echo "$ready" | json 'd["checks"]')" = "{'database': 'ok', 'migrations': 'ok', 'worker': 'ok'}" ] && pass "GET /v1/ready (database, migrations, worker)" || fail "GET /v1/ready" "$ready"
@@ -175,6 +176,69 @@ start=$SECONDS
 import=$("${COMPOSE[@]}" run --rm -T tools "riftlab-server fixture /work/synthetic.sqlite3 --matches 300 >/dev/null 2>&1 && riftlab-server import-dry-run /work/synthetic.sqlite3 --workdir /work/import --riot-id 'Staging Owner#TEST' --fixture --report /work/report.json >/dev/null 2>&1; cat /work/report.json" 2>/dev/null)
 status=$(echo "$import" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['status'], d['stages']['verify']['counts']['matches']['target'], d['stages']['verify']['raw_checksum_failures'])" 2>/dev/null)
 [ "${status%% *}" = verified ] && pass "300-match synthetic import verified ($((SECONDS - start)) s; matches, raw-checksum failures: ${status#* })" || fail "synthetic import" "$status"
+
+log ""; log "## M2: central archive, analytics, privacy and backups (synthetic)"
+OWNER='Staging Owner#TEST'
+# The worker import uses the same deterministic 300-match fixture as the dry run above, so it merges idempotently
+# into the staging database. Social data (Duo Lab, Team Lab) is covered by m2-acceptance in a temporary database.
+fixture="smoke-${STAMP}.sqlite3"
+"${COMPOSE[@]}" run --rm -T -v "$PWD/staging-imports:/imports-rw" tools \
+  "riftlab-server fixture /imports-rw/${fixture} --matches 300" >/dev/null 2>&1 \
+  || fail "synthetic archive for the worker import generated"
+start=$SECONDS
+job=$(cli jobs enqueue archive_import --priority 6 --payload "{\"source\": \"${fixture}\", \"riot_id\": \"${OWNER}\"}" | json 'd["id"]')
+if cli jobs wait "$job" --state done --state failed --timeout 900 >/dev/null && [ "$(cli jobs show "$job" | json 'd["result"]["status"]')" = verified ]; then
+  pass "worker archive_import job verified ($((SECONDS - start)) s)"; else fail "worker archive_import job" "$(cli jobs show "$job" | head -c 600)"; fi
+escape=$(cli jobs enqueue archive_import --priority 1 --payload '{"source": "../staging-secrets/postgres_password"}' | json 'd["id"]')
+cli jobs wait "$escape" --state failed --timeout 30 >/dev/null && pass "import job refuses paths outside /imports" || fail "import job refuses paths outside /imports"
+start=$SECONDS
+job=$(cli jobs enqueue derive_analytics --priority 6 --payload "{\"riot_id\": \"${OWNER}\"}" | json 'd["id"]')
+cli jobs wait "$job" --state done --timeout 900 >/dev/null && [ "$(cli jobs show "$job" | json 'd["result"]["pending"]')" = 0 ] \
+  && pass "worker derive_analytics job ($((SECONDS - start)) s, $(cli jobs show "$job" | json 'd["result"]["built"]') matches derived)" || fail "worker derive_analytics job" "$(cli jobs show "$job" | head -c 400)"
+start=$SECONDS
+job=$(cli jobs enqueue analytics_warm --priority 7 --payload "{\"riot_id\": \"${OWNER}\"}" | json 'd["id"]')
+cli jobs wait "$job" --state done --timeout 900 >/dev/null && pass "worker analytics_warm job ($((SECONDS - start)) s)" || fail "worker analytics_warm job" "$(cli jobs show "$job" | head -c 400)"
+rm -f "staging-imports/${fixture}" 2>/dev/null || "${COMPOSE[@]}" run --rm -T -v "$PWD/staging-imports:/imports-rw" tools "rm -f /imports-rw/${fixture}" >/dev/null 2>&1
+
+# Worker backup job with a public key only. Without an operator-provided staging key, an ephemeral key pair is made
+# in the tools container's tmpfs, only its public half is written to staging-config/, and the private half is
+# discarded when the container exits: that recovery point is deliberately undecryptable (ciphertext checks only).
+ephemeral=0
+if [ ! -s staging-config/backup-public-key.asc ]; then
+  "${COMPOSE[@]}" run --rm -T -v "$PWD/staging-config:/config-rw" tools \
+    "mkdir -m 700 /work/g && gpg --batch --homedir /work/g --pinentry-mode loopback --passphrase '' --quick-gen-key 'Staging Discarded Key <staging@invalid>' default default 1d 2>/dev/null; gpg --batch --homedir /work/g --armor --export > /config-rw/backup-public-key.asc" >/dev/null 2>&1 \
+    && [ -s staging-config/backup-public-key.asc ] && ephemeral=1
+fi
+start=$SECONDS
+job=$(cli jobs enqueue backup --priority 8 | json 'd["id"]')
+if cli jobs wait "$job" --state done --timeout 900 >/dev/null; then
+  point=$(cli jobs show "$job" | json 'd["result"]["recovery_point"]')
+  verified=$(cli backup verify "$point" | json 'd["ok"]')
+  [ "$verified" = True ] && [ -f "${BACKUP_HOST}/${point}/COMPLETE" ] \
+    && pass "worker backup job: encrypted recovery point ${point} ($((SECONDS - start)) s, ciphertext verified$([ $ephemeral = 1 ] && echo ', ephemeral key'))" \
+    || fail "worker backup job" "verify: $verified"
+else fail "worker backup job" "$(cli jobs show "$job" | head -c 600)"; fi
+[ "$ephemeral" = 1 ] && rm -f staging-config/backup-public-key.asc
+plain=$(find "$BACKUP_HOST" -type f ! -name '*.gpg' ! -name manifest.json ! -name SHA256SUMS ! -name COMPLETE 2>/dev/null | head -5)
+[ -z "$plain" ] && pass "backup storage holds only ciphertext, manifests, checksums and markers" || fail "backup storage contents" "$plain"
+if ! grep -rqsF "$db_pw" "$BACKUP_HOST" && ! grep -rqsF "$fake_key" "$BACKUP_HOST"; then
+  pass "no credentials in backup storage"; else fail "no credentials in backup storage"; fi
+
+start=$SECONDS
+"${COMPOSE[@]}" run --rm -T tools "riftlab-server m2-acceptance --workdir /work/m2 --matches ${M2_ACCEPTANCE_MATCHES:-120} --report /work/m2.json >/dev/null 2>&1; cat /work/m2.json" \
+  > "reports/m2-acceptance-${STAMP}.json" 2>/dev/null
+m2_total=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['checks']))" "reports/m2-acceptance-${STAMP}.json" 2>/dev/null)
+if [ -n "$m2_total" ]; then
+  while IFS=$'\t' read -r ok name detail; do
+    [ "$ok" = True ] && pass "m2: ${name}${detail:+ (${detail})}" || fail "m2: ${name}" "$detail"
+  done < <(python3 -c "
+import json, sys
+for c in json.load(open(sys.argv[1]))['checks']:
+    print(c['ok'], c['name'], c['detail'].replace('\t', ' '), sep='\t')" "reports/m2-acceptance-${STAMP}.json")
+  log "m2 timings: $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['timings'])" "reports/m2-acceptance-${STAMP}.json") (total $((SECONDS - start)) s)"
+else
+  fail "m2 acceptance run" "see reports/m2-acceptance-${STAMP}.json"
+fi
 
 log ""; log "## Resource measurements"
 log '```'

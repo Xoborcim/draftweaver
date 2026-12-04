@@ -1,4 +1,4 @@
-"""``riftlab-server`` command line: services, migrations, health, worker ping and the import dry run."""
+"""``riftlab-server`` command line: services, migrations, health, worker ping, archive import, analytics and backups."""
 
 from __future__ import annotations
 
@@ -31,10 +31,46 @@ def main(argv=None):
     dry.add_argument("--riot-id", help="Owner Riot ID inside the archive (default: the configured desktop owner)")
     dry.add_argument("--fixture", action="store_true",
                      help="Synthetic archive: do not require the production regression thresholds")
+    imp = commands.add_parser("import", help="Central import of a desktop SQLite archive (idempotent, resumable)")
+    imp.add_argument("source", type=Path)
+    imp.add_argument("--workdir", type=Path, required=True)
+    imp.add_argument("--report", type=Path)
+    imp.add_argument("--riot-id", help="Owner Riot ID inside the archive (default: the configured desktop owner)")
+    imp.add_argument("--chunk-rows", type=int, default=2000)
+    for name, text in (("derive", "Derive new or changed per-match summaries for an owner (incremental)"),
+                       ("analytics", "Compute or fetch a cached analytics result for an owner")):
+        sub = commands.add_parser(name, help=text)
+        sub.add_argument("--riot-id", required=True)
+        sub.add_argument("--region", default="americas")
+        sub.add_argument("--platform", default="NA1")
+        if name == "derive":
+            sub.add_argument("--batch", type=int, default=25)
+            sub.add_argument("--limit", type=int)
+        else:
+            sub.add_argument("--kind", default="analytics")
+            sub.add_argument("--params", default="{}")
+            sub.add_argument("--show", action="store_true", help="Print the result (default: only a digest)")
+    bk = commands.add_parser("backup", help="Encrypted recovery points: create, verify, restore (isolated), prune")
+    bk_commands = bk.add_subparsers(dest="backup_command", required=True)
+    bk_create = bk_commands.add_parser("create")
+    bk_create.add_argument("--no-restore-check", action="store_true")
+    bk_create.add_argument("--no-prune", action="store_true")
+    bk_commands.add_parser("list")
+    bk_commands.add_parser("verify").add_argument("name")
+    bk_restore = bk_commands.add_parser("restore", help="Decrypt and restore into a NEW database (never the live one)")
+    bk_restore.add_argument("name")
+    bk_restore.add_argument("--gnupg-home", type=Path, required=True, help="Keyring holding the private key")
+    bk_restore.add_argument("--keep", action="store_true", help="Leave the restored database for inspection")
+    bk_commands.add_parser("prune")
+    acc = commands.add_parser("m2-acceptance", help="Run the M2 staging acceptance checks on synthetic data")
+    acc.add_argument("--workdir", type=Path, required=True)
+    acc.add_argument("--matches", type=int, default=120)
+    acc.add_argument("--report", type=Path)
     commands.add_parser("secrets-check", help="Report which secret files are present (never their values)")
     fixture = commands.add_parser("fixture", help="Create a synthetic archive (fake identities, no network)")
     fixture.add_argument("path", type=Path)
     fixture.add_argument("--matches", type=int, default=24)
+    fixture.add_argument("--social", action="store_true", help="Add Duo Lab, Team Lab, ranks, scans and a private note")
     egress = commands.add_parser("egress-check", help="Exit 0 if outbound internet (Riot) is NOT reachable")
     egress.add_argument("--host", action="append", default=None)
     commands.add_parser("resources", help="Print host load, memory and bulk-work admission")
@@ -96,7 +132,7 @@ def main(argv=None):
 
     if args.command == "fixture":
         from riftlab.server.fixtures import build
-        print(json.dumps(build(args.path, matches=args.matches)))
+        print(json.dumps(build(args.path, matches=args.matches, social=args.social)))
         return 0
     if args.command == "egress-check":
         import socket
@@ -157,6 +193,79 @@ def main(argv=None):
                 args.report.write_text(text, encoding="utf-8")
             print(text)
             return 0 if report["status"] == "verified" else 2
+        if args.command == "import":
+            from riftlab.server.archive_import import import_archive
+            from riftlab.config import Settings
+            settings = Settings(riot_id=args.riot_id) if args.riot_id else None
+            report = import_archive(args.source, database, args.workdir, settings=settings, chunk_rows=args.chunk_rows,
+                                    progress=lambda message: event(log, message))
+            text = json.dumps(report, indent=2, default=str)
+            if args.report:
+                args.report.write_text(text, encoding="utf-8")
+            print(text)
+            return 0 if report["status"] == "verified" else 2
+        if args.command in ("derive", "analytics"):
+            from riftlab.server.analytics_service import ServerDerivedCache, cached, owner_settings
+            settings = owner_settings(args.riot_id, args.region, args.platform)
+            if args.command == "derive":
+                print(json.dumps(ServerDerivedCache(database).refresh(settings, batch=args.batch, limit=args.limit)))
+                return 0
+            started = time.monotonic()
+            result, hit = cached(database, settings, args.kind, json.loads(args.params))
+            import hashlib
+            text = json.dumps(result, sort_keys=True, default=str)
+            print(text if args.show else json.dumps({"kind": args.kind, "cache_hit": hit, "found": result is not None,
+                                                     "seconds": round(time.monotonic() - started, 3),
+                                                     "sha256": hashlib.sha256(text.encode()).hexdigest()}))
+            return 0 if result is not None else 1
+        if args.command == "backup":
+            from riftlab.server import backup as backups
+            if config.backup_dir is None:
+                print(json.dumps({"error": "RIFTLAB_BACKUP_DIR is not configured"}))
+                return 78
+            if args.backup_command == "create":
+                if config.backup_public_key is None:
+                    print(json.dumps({"error": "RIFTLAB_BACKUP_PUBLIC_KEY is not configured"}))
+                    return 78
+                manifest = backups.create(config.database_url, config.backup_dir, config.environment,
+                                          config.backup_public_key, workdir=config.work_dir,
+                                          restore_check=not args.no_restore_check)
+                pruned = None if args.no_prune else backups.prune(config.backup_dir, config.environment)
+                print(json.dumps({"recovery_point": manifest["name"], "restore_check": manifest.get("restore_check"),
+                                  "pruned": pruned}, default=str))
+                return 0
+            if args.backup_command == "list":
+                print(json.dumps([{"name": point["path"].name, "complete": point["complete"],
+                                   "time": point["time"].isoformat()}
+                                  for point in backups.recovery_points(config.backup_dir, config.environment)]))
+                return 0
+            if args.backup_command == "prune":
+                print(json.dumps(backups.prune(config.backup_dir, config.environment)))
+                return 0
+            path = config.backup_dir / Path(args.name).name
+            if args.backup_command == "verify":
+                result = backups.verify(path)
+                print(json.dumps({"ok": result["ok"], "problems": result["problems"]}))
+                return 0 if result["ok"] else 2
+            report = backups.restore(path, config.database_url, gnupg_home=args.gnupg_home, workdir=config.work_dir)
+            report["raw_payload_mismatches"] = backups.raw_payload_check(config.database_url, report["restored_database"])
+            if not args.keep:
+                backups.drop_database(config.database_url, report["restored_database"])
+                report["restored_database_dropped"] = True
+            print(json.dumps(report))
+            return 0 if report["identical_to_manifest"] and not report["raw_payload_mismatches"] else 2
+        if args.command == "m2-acceptance":
+            if not config.staging and config.environment != "development":
+                print(json.dumps({"error": "m2-acceptance writes synthetic data; staging or development only"}))
+                return 78
+            from riftlab.server import acceptance
+            result = acceptance.run_isolated(config, args.workdir, matches=args.matches,
+                                             log=lambda message: event(log, message))
+            text = json.dumps(result, indent=2, default=str)
+            if args.report:
+                args.report.write_text(text, encoding="utf-8")
+            print(text)
+            return 0 if result["ok"] else 2
         if args.command == "jobs":
             from riftlab.server.worker import cancel
             show = lambda job: {key: (value.isoformat() if hasattr(value, "isoformat") else value) for key, value in job.items()}

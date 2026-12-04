@@ -37,7 +37,8 @@ WRITABLE_DIRS = {
 # Checked only when the path is a mount point in this container (staging bind-mounts /backups into the worker;
 # production does not mount it yet, and the read-only root filesystem makes the unmounted image directory unwritable).
 MOUNTED_WRITABLE_DIRS = {
-    "worker": ["/backups"],
+    "worker": ["/backups", "/work"],
+    "tools": ["/backups"],
 }
 # tmpfs mounts that must be owned by the runtime user; Docker creates them root-owned unless uid/gid/mode are set.
 TMPFS_DIRS = {"/work"}

@@ -7,7 +7,7 @@ name: draftweaver-staging
 # Identity: app containers run as the deployment user that owns the 0600 secret files. init-staging-secrets.sh
 # records that user's numeric IDs in staging.ids.env; Compose refuses to start without them.
 x-server: &server
-  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.5.0-dev3}
+  image: draftweaver-staging-server:${STAGING_IMAGE_TAG:-0.6.0-dev1}
   build:
     context: ../..
     dockerfile: deploy/Dockerfile
@@ -20,6 +20,7 @@ x-server: &server
     RIFTLAB_DB_HOST: postgres
     RIFTLAB_SECRETS_DIR: /run/secrets
     RIFTLAB_DATA_DIR: /data
+    RIFTLAB_ENVIRONMENT: staging
   restart: unless-stopped
   read_only: true
   tmpfs: [/tmp]
@@ -82,9 +83,24 @@ services:
     command: ["worker"]
     secrets: [postgres_password, riot_api_key]          # a FAKE key in staging; only the worker receives it
     networks: [backend]                                   # staging: no internet egress at all
+    environment: &m2env
+      RIFTLAB_DB_HOST: postgres
+      RIFTLAB_SECRETS_DIR: /run/secrets
+      RIFTLAB_DATA_DIR: /data
+      RIFTLAB_ENVIRONMENT: staging
+      RIFTLAB_BACKUP_DIR: /backups
+      RIFTLAB_BACKUP_PUBLIC_KEY: /run/config/backup-public-key.asc   # optional in staging; public key only
+      RIFTLAB_IMPORT_DIR: /imports
+      RIFTLAB_WORK_DIR: /work
     volumes:
       - workerdata:/data
-      - ./staging-backups:/backups                       # reserved for the M2 backup service
+      - ${STAGING_BACKUP_DIR:-./staging-backups}:/backups   # encrypted recovery points only
+      - ./staging-imports:/imports:ro                    # synthetic archives to import
+      - ./staging-config:/run/config:ro                  # non-secret configuration
+    # Plaintext dumps exist only here, in memory, while a backup runs; removed afterwards.
+    tmpfs:
+      - "/tmp"
+      - "/work:size=${STAGING_WORK_TMPFS:-384m},uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0700"
     mem_limit: ${STAGING_WORKER_MEM:-512m}
     cpus: ${STAGING_WORKER_CPUS:-1.0}
     healthcheck: { test: ["CMD", "riftlab-server", "worker-check"], interval: 30s, timeout: 10s, start_period: 30s, retries: 3 }
@@ -101,6 +117,11 @@ services:
     command: ["riftlab-server --help"]
     secrets: [postgres_password]
     networks: [backend]
+    environment: *m2env
+    volumes:
+      - ${STAGING_BACKUP_DIR:-./staging-backups}:/backups
+      - ./staging-imports:/imports:ro
+      - ./staging-config:/run/config:ro
     # A tmpfs mount hides the image's /work and is created root-owned unless uid/gid/mode are given (Linux).
     tmpfs:
       - "/tmp"
