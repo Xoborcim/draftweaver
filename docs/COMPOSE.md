@@ -21,10 +21,16 @@ add `--remove-orphans` on the first run to remove its old bundled proxy containe
 Only the API joins `core-services`. Compose publishes no host ports, and the database stays on the private project
 network. App user and group ID `10001` apply inside the containers.
 
-Open `/v1/ready` through the existing Nginx HTTPS URL and check for `"status":"ready"`. Test sign-in as well, since
-readiness can succeed even if Nginx's forwarded scheme or trusted IP is wrong. Check the app with
-`docker compose ps -a` and `docker compose logs --tail=100 api worker postgres`. An exit code of zero is expected for
-`init` and `migrate`.
+The bare domain (`/`) returns a JSON `not_found` because RiftLab serves an API for the Windows desktop app.
+Use these paths to check the existing Nginx HTTPS URL in a browser:
+
+- `/v1/ready` should report `"status":"ready"` once the database and worker are ready.
+- `/v1/compat` should report `"service":"riftlab"`. If it returns `https_required` while readiness succeeds, check
+  the forwarded scheme and `DRAFTWEAVER_PROXY_IP`. If either API path returns `not_found`, check that Nginx
+  forwards the original URL path to `http://riftlab:8443`.
+
+Enter just the base HTTPS URL in the desktop app for sign-in. Check the app with `docker compose ps -a` and
+`docker compose logs --tail=100 api worker postgres`. An exit code of zero is expected for `init` and `migrate`.
 
 ## First admin and backups
 
