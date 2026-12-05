@@ -17,7 +17,7 @@ docker compose ps
 
 Compose initializes the database and secrets in Docker volumes. Nginx handles the existing HTTPS listener. Check `/v1/ready` through Nginx and give the HTTPS URL to the group owner once it reports `ready`. [Compose server operations](docs/COMPOSE.md)
 
-If you prefer to skip the build, download the Compose file and Linux x86-64 image from the server release. [Docker Compose server release](https://github.com/Xoborcim/draftweaver/releases/tag/compose-server-1.0.1)
+To skip the build, load the published Linux x86-64 image with `docker load -i draftweaver-server-1.0-compose-linux-amd64.tar.gz`, then run `docker compose up -d --no-build` with the Compose file from `main`. [Current Compose file](compose.yaml) · [Docker image download](https://github.com/Xoborcim/draftweaver/releases/download/compose-server-1.0.0/draftweaver-server-1.0-compose-linux-amd64.tar.gz)
 
 ## Join the group on Windows
 
