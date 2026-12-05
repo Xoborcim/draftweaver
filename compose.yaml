@@ -2,6 +2,7 @@ name: draftweaver
 
 x-app: &app
   image: draftweaver-server:1.0-compose
+  pull_policy: never
   build:
     context: .
     dockerfile: deploy/Dockerfile

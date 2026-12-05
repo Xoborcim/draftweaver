@@ -11,7 +11,8 @@ DRAFTWEAVER_PROXY_IP=172.20.0.10
 ```
 
 ```sh
-docker compose up -d --build
+docker compose build init
+docker compose up -d --no-build
 docker compose ps
 ```
 

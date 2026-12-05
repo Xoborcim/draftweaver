@@ -13,9 +13,10 @@ update `.env` and recreate the API if Nginx's IP changes. The existing Nginx HTT
 `http://riftlab:8443` as its upstream and forward the actual request scheme as `X-Forwarded-Proto`. For client
 IP rate limits, Nginx should replace any client-supplied `X-Forwarded-For` value with the verified client address.
 
-From the clone, run `docker compose up -d --build`. If you already loaded the matching
-`draftweaver-server:1.0-compose` image, run `docker compose up -d --no-build`. If you started the previous Compose
-file under this project, add `--remove-orphans` on the first run to remove its old bundled proxy container.
+From the clone, run `docker compose build init` to build the image shared by all app services, then run
+`docker compose up -d --no-build`. If you already loaded the matching `draftweaver-server:1.0-compose` image,
+skip the build. Compose pulls PostgreSQL as needed. If you started the previous Compose file under this project,
+add `--remove-orphans` on the first run to remove its old bundled proxy container.
 
 Only the API joins `core-services`. Compose publishes no host ports, and the database stays on the private project
 network. App user and group ID `10001` apply inside the containers.
@@ -67,7 +68,8 @@ Stop collection with `docker compose run --rm tools sync deactivate-live`.
 
 ## Updates and data
 
-Pull the next version of the code and run `docker compose up -d --build` again. `docker compose down` stops the
+Pull the next version of the code, run `docker compose build init`, then run `docker compose up -d --no-build` again.
+`docker compose down` stops the
 stack and keeps the volumes. `docker compose down -v` deletes the stored data and secrets.
 
 This Compose project uses new Docker volumes. An existing installation using `deploy/group/compose.group.yml`
