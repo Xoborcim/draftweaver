@@ -122,7 +122,7 @@ function SessionPanel({ connection: c }: { connection: Connection }) {
       <dl className="facts" data-testid="session-info">
         <dt>Signed in as</dt><dd><strong>{c.user.display_name}</strong> (@{c.user.username})</dd>
         <dt>Status</dt><dd data-testid="session-status">{c.status}</dd>
-        <dt>Group</dt><dd>{c.groups.find(g => g.id === c.selection?.group)?.name ?? c.groups[0]?.name ?? "No group"}{c.role && <span className="badge soft">{c.role}</span>}</dd>
+        <dt>Group</dt><dd>{c.group?.name ?? "No group"}{c.role && <span className="badge soft">{c.role}</span>}</dd>
         <dt>Viewing</dt><dd>{c.selection?.riotId ?? "No tracked account"}</dd>
         <dt>Last refresh</dt><dd>{c.lastRefresh ? ago(c.lastRefresh) : "—"}</dd>
         <dt>Session storage</dt><dd>{c.persistentSession ? "Encrypted with Windows (DPAPI) — stays signed in after restart" : "This run only (Windows encryption unavailable)"}</dd>
@@ -301,7 +301,7 @@ function ClaimsPanel({ connection: c, toast }: { connection: Connection; toast(m
           <button className="ghost small" disabled={busy} onClick={() => act(() => remote("DELETE", `/v1/me/accounts/${r.id}`), "Claim ended.")}>End claim</button></span> },
       ]} /> : <Empty title="No claimed accounts">Claim a tracked account below if it is yours.</Empty>;
     }}</RemoteBlock>
-    {tracked.length > 0 && <form className="inline-form" onSubmit={e => { e.preventDefault(); if (pick) act(() => remote("POST", "/v1/me/accounts", { group: c.selection?.group ?? c.groups[0]?.id, account: pick }), "Claim recorded."); }}>
+    {tracked.length > 0 && <form className="inline-form" onSubmit={e => { e.preventDefault(); if (pick) act(() => remote("POST", "/v1/me/accounts", { group: c.group?.id, account: pick }), "Claim recorded."); }}>
       <select value={pick} onChange={e => setPick(e.target.value)} data-testid="claim-account"><option value="">Claim a tracked account…</option>
         {tracked.map(a => <option key={a.id} value={a.id}>{a.riot_id}</option>)}</select>
       <button type="submit" disabled={busy || !pick} data-testid="claim-submit">Claim</button></form>}
@@ -334,7 +334,7 @@ export function AdminPage() {
   useCrumbs([{ label: "Administration" }], []);
   if (!c) return <Loading />;
   if (c.mode !== "connected" || !c.user) return <NotConnected what="Group administration" />;
-  const group = c.selection?.group ?? c.groups[0]?.id;
+  const group = c.group?.id;
   if (!group) return <div className="page"><Empty title="No group">You are not a member of any group on this server.</Empty></div>;
   if (c.role !== "admin") return <div className="page"><Failure kind="forbidden" error="Only group administrators can manage the group. Ask an administrator for changes." /></div>;
   return <AdminScreens key={group + ":" + c.generation} group={group} connection={c} />;

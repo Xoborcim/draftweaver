@@ -14,7 +14,7 @@ const rankText = (rank: Row | null) => rank ? `${TIERS[rank.tier] ?? rank.tier}$
 
 function useCommunity() {
   const c = useConnection();
-  const group = c?.selection?.group ?? c?.groups?.[0]?.id ?? null;
+  const group = c?.group?.id ?? null;
   return { c, group, state: useRemote<Row>(group ? `/v1/groups/${encodeURIComponent(group)}/community` : null, [c?.generation]) };
 }
 
@@ -72,7 +72,7 @@ function AccountCard({ account }: { account: Row }) {
 /** Switch the viewed account (never the League account signed in on this PC) and open a page. */
 async function viewAccount(account: string, to: string, go: (to: string) => void, group?: string) {
   const c = await window.riftlab.connection();
-  await connectionAction("select", { group: group ?? c?.selection?.group ?? c?.groups?.[0]?.id, account });
+  await connectionAction("select", { group: group ?? c?.group?.id, account });
   go(to);
 }
 

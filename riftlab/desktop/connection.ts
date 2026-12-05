@@ -21,7 +21,8 @@ type Config = {
   mode: Mode;
   server: { origin: string; allowLoopbackHttp: boolean } | null;
   devices: Record<string, string>;
-  selections: Record<string, { group: string; account: string }>;
+  /** Last group (and, when one was chosen, account) per server user. A group is remembered without an account. */
+  selections: Record<string, { group: string; account?: string }>;
   deviceLabel?: string;
 };
 
@@ -55,6 +56,9 @@ export class ConnectionManager {
   private groups: Record<string, any>[] = [];
   private accounts: Record<string, any>[] = [];
   private claims: Record<string, any>[] = [];
+  /** The group the user is working in: identity and authorization (role) come from here, never from an account. */
+  private activeGroup: string | null = null;
+  /** The League account whose analytics are viewed; null when the group tracks no account yet. */
   private selection: Selection | null = null;
   private lastRefresh: number | null = null;
   private lastError: Diagnosis | null = null;
@@ -97,13 +101,14 @@ export class ConnectionManager {
 
   state() {
     const server = this.config.server ? parseServerAddress(this.config.server.origin, { allowLoopbackHttp: this.config.server.allowLoopbackHttp }) : null;
-    const group = this.groups.find(g => g.id === this.selection?.group);
+    const group = this.groups.find(g => g.id === this.activeGroup);
     return {
       mode: this.config.mode, status: this.status, generation: this.generation,
       server: server && server.ok ? { origin: server.origin, insecureLoopback: server.insecure, tailnet: server.tailnet, compat: this.compat } : null,
       user: this.user ? { id: this.user.id, username: this.user.username, display_name: this.user.display_name,
         password_change_required: !!this.user.password_change_required, device_id: this.user.device_id } : null,
       groups: this.groups.map(g => ({ id: g.id, name: g.name, role: g.role })),
+      group: group ? { id: group.id, name: group.name, role: group.role } : null,
       role: group?.role ?? null,
       accounts: this.accounts.map(a => ({ id: a.id, riot_id: a.riot_id, region: a.region, platform: a.platform, ownership: a.ownership, status: a.status })),
       claims: this.claims.filter(c => c.status !== "ended").map(c => ({ id: c.id, account: c.account, riot_id: c.riot_id, group: c.group, status: c.status, main: c.main })),
@@ -152,7 +157,7 @@ export class ConnectionManager {
   private signedOut(error: RemoteError) {
     const kind = error.kind;
     if (kind === "device_revoked" && this.config.server) { delete this.config.devices[this.config.server.origin]; this.write(); }
-    this.user = null; this.groups = []; this.accounts = []; this.claims = []; this.selection = null;
+    this.user = null; this.groups = []; this.accounts = []; this.claims = []; this.activeGroup = null; this.selection = null;
     this.status = "signed_out";
     this.notice = kind === "signed_out" && error.message === "Signed out." ? null : diagnose(error);
     this.stopReconnect();
@@ -220,26 +225,41 @@ export class ConnectionManager {
     const client = this.client!;
     const me = await client.request("GET", "/v1/me");
     this.user = me;
-    if (me.password_change_required) { this.groups = []; this.accounts = []; this.selection = null; return; }
+    if (me.password_change_required) { this.groups = []; this.accounts = []; this.activeGroup = null; this.selection = null; return; }
     const groups = (await client.request("GET", "/v1/groups")).groups ?? [];
     this.claims = (await client.request("GET", "/v1/me/accounts")).accounts ?? [];
-    const before = this.selection ? `${this.selection.group}/${this.selection.account}` : "";
-    const removed = this.selection && !groups.some((g: any) => g.id === this.selection!.group);
+    const before = this.identityKey();
+    const removed = this.activeGroup && !groups.some((g: any) => g.id === this.activeGroup);
     this.groups = groups;
     const key = `${client.origin}|${me.id}`;
     const saved = this.config.selections[key];
-    const group = groups.find((g: any) => g.id === (this.selection?.group ?? saved?.group)) ?? groups[0];
+    // The group is chosen first and on its own: a group that tracks no League account is still the user's group,
+    // with the user's role in it (an administrator must be able to add the first tracked account).
+    const group = groups.find((g: any) => g.id === (this.activeGroup ?? saved?.group)) ?? groups[0];
     if (removed) this.notice = diagnose(new RemoteError("membership_removed", ""));
-    if (!group) { this.accounts = []; this.selection = null; if (before) this.changed(true); return; }
+    if (!group) { this.accounts = []; this.activeGroup = null; this.selection = null; if (before !== this.identityKey()) this.generation++; return; }
+    this.activeGroup = group.id;
     this.accounts = (await client.request("GET", `/v1/groups/${encodeURIComponent(group.id)}/accounts`)).accounts ?? [];
     const tracked = this.accounts.filter(a => a.status === "tracked");
     const mains = new Set(this.claims.filter(c => c.main && c.group === group.id).map(c => c.account));
     const wanted = this.selection?.group === group.id ? this.selection!.account : saved?.group === group.id ? saved.account : undefined;
     const account = tracked.find(a => a.id === wanted) ?? tracked.find(a => mains.has(a.id)) ?? tracked[0];
     this.selection = account ? { group: group.id, account: account.id, riotId: account.riot_id, region: account.region } : null;
-    const after = this.selection ? `${this.selection.group}/${this.selection.account}` : "";
-    if (this.selection) { this.config.selections[key] = { group: group.id, account: account.id }; this.write(); }
-    if (after !== before) this.generation++;
+    this.remember(key);
+    if (this.identityKey() !== before) this.generation++;
+  }
+
+  private identityKey() {
+    return `${this.activeGroup ?? ""}/${this.selection?.account ?? ""}`;
+  }
+
+  private remember(key: string) {
+    if (!this.activeGroup) return;
+    const next = this.selection ? { group: this.activeGroup, account: this.selection.account } : { group: this.activeGroup };
+    const current = this.config.selections[key];
+    if (current?.group === next.group && current?.account === (next as any).account) return;
+    this.config.selections[key] = next;
+    this.write();
   }
 
   // ---------------------------------------------------------------------------------------- user actions
@@ -274,7 +294,7 @@ export class ConnectionManager {
     this.config.server = { origin, allowLoopbackHttp: !!tested.insecure && allowLoopbackHttp };
     this.config.mode = "connected";
     this.write();
-    this.user = null; this.groups = []; this.accounts = []; this.claims = []; this.selection = null; this.notice = null;
+    this.user = null; this.groups = []; this.accounts = []; this.claims = []; this.activeGroup = null; this.selection = null; this.notice = null;
     this.compat = tested.compat ?? null;
     if (!this.client || this.client.origin !== origin) this.newClient(origin);
     if (!this.client!.signedIn) {
@@ -333,7 +353,7 @@ export class ConnectionManager {
   async logout() {
     if (this.client) await this.client.logout();
     else if (this.config.server) this.deps.vault.clear(this.config.server.origin);
-    this.user = null; this.groups = []; this.accounts = []; this.claims = []; this.selection = null;
+    this.user = null; this.groups = []; this.accounts = []; this.claims = []; this.activeGroup = null; this.selection = null;
     this.status = this.config.server ? "signed_out" : "idle";
     this.notice = null;
     this.stopReconnect();
@@ -364,12 +384,13 @@ export class ConnectionManager {
     if (!this.connected || !this.client?.signedIn) throw new RemoteError("signed_out", "Sign in first.");
     if (!this.groups.some(g => g.id === group)) throw new RemoteError("not_found", "Unknown group.");
     this.client.cancelAll();
-    if (this.selection?.group !== group) {
+    if (this.activeGroup !== group) {
       this.accounts = (await this.client.request("GET", `/v1/groups/${encodeURIComponent(group)}/accounts`)).accounts ?? [];
     }
+    this.activeGroup = group;
     const target = this.accounts.find(a => a.id === account && a.status === "tracked") ?? this.accounts.find(a => a.status === "tracked");
     this.selection = target ? { group, account: target.id, riotId: target.riot_id, region: target.region } : null;
-    if (this.user && target) { this.config.selections[`${this.client.origin}|${this.user.id}`] = { group, account: target.id }; this.write(); }
+    if (this.user) this.remember(`${this.client.origin}|${this.user.id}`);
     this.changed(true);
     return this.state();
   }

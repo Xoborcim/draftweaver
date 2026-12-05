@@ -64,7 +64,7 @@ export async function remoteProvider(request: Request, context: Context): Promis
   const { method, path } = request;
   for (const [pattern, why] of STANDALONE_ONLY) if (pattern.test(path.split("?")[0])) throw unavailable(why);
   const selection = context.selection;
-  if (!selection) throw new RemoteError("not_found", "Choose a group and a tracked League account first.");
+  if (!selection) throw new RemoteError("not_found", "No tracked League account is selected. Group administrators add accounts under Administration › Tracked accounts.");
   const base = `/v1/groups/${encodeURIComponent(selection.group)}/accounts/${encodeURIComponent(selection.account)}`;
   const views = base + "/views";
   const [route] = path.split("?");

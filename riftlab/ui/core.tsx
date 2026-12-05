@@ -37,7 +37,7 @@ export type Connection = {
   mode: "unset" | "standalone" | "connected"; status: "idle" | "connecting" | "online" | "offline" | "signed_out"; generation: number;
   server: { origin: string; insecureLoopback: boolean; tailnet: boolean; compat: Row | null } | null;
   user: { id: string; username: string; display_name: string; password_change_required: boolean; device_id: string } | null;
-  groups: { id: string; name: string; role: string }[]; role: string | null;
+  groups: { id: string; name: string; role: string }[]; group: { id: string; name: string; role: string } | null; role: string | null;
   accounts: { id: string; riot_id: string; region: string; platform: string; ownership: string; status: string }[];
   claims: Row[]; selection: { group: string; account: string; riotId: string; region?: string } | null;
   lastRefresh: number | null; lastError: { kind: string; title: string; detail: string; hint?: string } | null;

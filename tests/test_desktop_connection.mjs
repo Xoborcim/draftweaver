@@ -387,6 +387,67 @@ test("removed group membership clears the selection and explains why", async () 
   await assert.rejects(m.data("GET", "/analytics"), { kind: "not_found" });
 });
 
+test("a group with no tracked League account keeps its identity and the user's role (fresh server)", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "rl-empty-"));
+  const server = fakeServer();
+  server.s.accounts["g-alpha"] = [];
+  server.s.claims = [];
+  server.s.groups[0].name = "Our group";
+  const { m } = manager(directory, server);
+  await m.init();
+  await m.setServer("https://riftlab.test", false);
+  let state = await m.login("alice", "correct horse battery 42");
+  assert.equal(state.selection, null);                       // nothing to view yet ...
+  assert.deepEqual(state.group, { id: "g-alpha", name: "Our group", role: "admin" });  // ... but the group and role stay
+  assert.equal(state.role, "admin");
+  assert.deepEqual(state.accounts, []);
+  await assert.rejects(m.data("GET", "/analytics"), { kind: "not_found" });  // analytics need an account, administration does not
+  assert.equal(m.state().role, "admin");
+
+  // The administrator adds the first account; until the server tracks it nothing is selected, and no account is invented.
+  server.s.accounts["g-alpha"].push({ id: "a-first", riot_id: "First Player#TEST", region: "americas", status: "requested", ownership: "unclaimed" });
+  state = await m.refreshIdentity();
+  assert.equal(state.selection, null);
+  assert.equal(state.role, "admin");
+  assert.equal(state.accounts.length, 1);
+  const generation = state.generation;
+  server.s.accounts["g-alpha"][0].status = "tracked";
+  state = await m.refreshIdentity();
+  assert.equal(state.selection.account, "a-first");
+  assert.equal(state.group.id, "g-alpha");
+  assert.ok(state.generation > generation);                   // renderer drops old data when the first account appears
+  assert.equal((await m.data("GET", "/analytics")).data.account, "a-first");
+
+  // The group is remembered across restarts even before any account existed.
+  server.s.accounts["g-alpha"] = [];
+  const second = manager(directory, server).m;
+  await second.init();
+  assert.equal(second.state().group.id, "g-alpha");
+  assert.equal(second.state().role, "admin");
+  assert.equal(second.state().selection, null);
+});
+
+test("a member of a group with no tracked account sees the group with the member role, never admin", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "rl-empty-member-"));
+  const server = fakeServer();
+  server.s.groups = [{ id: "g-alpha", name: "Alpha", role: "member", members: ["u-alice"] },
+                     { id: "g-beta", name: "Beta", role: "admin", members: ["u-alice"] }];
+  server.s.accounts = { "g-alpha": [], "g-beta": [] };
+  server.s.claims = [];
+  const { m } = manager(directory, server);
+  await m.init();
+  await m.setServer("https://riftlab.test", false);
+  let state = await m.login("alice", "correct horse battery 42");
+  assert.equal(state.group.id, "g-alpha");
+  assert.equal(state.role, "member");
+  // Switching groups switches the role with it, without needing an account in either group.
+  state = await m.select("g-beta");
+  assert.equal(state.role, "admin");
+  assert.equal(state.selection, null);
+  state = await m.select("g-alpha");
+  assert.equal(state.role, "member");
+});
+
 test("connection loss goes offline with bounded backoff, and reconnection restores", async () => {
   const directory = mkdtempSync(join(tmpdir(), "rl-offline-"));
   const server = fakeServer();
