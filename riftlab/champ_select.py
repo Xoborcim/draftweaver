@@ -144,6 +144,17 @@ def summarize(session, names):
 
     allies, ally_unassigned = _by_role(mine, name)
     enemies, enemy_unassigned = _by_role(theirs, name)
+    # Enemy lanes are hidden by the client; a locked-in enemy pick may also show only in the actions list.
+    my_cells = {p.get("cellId") for p in mine}
+    shown = set(enemies.values()) | set(enemy_unassigned) | set(allies.values()) | set(ally_unassigned)
+    for group in session.get("actions") or []:
+        for action in group if isinstance(group, list) else []:
+            if (isinstance(action, dict) and action.get("type") == "pick" and action.get("completed")
+                    and isinstance(action.get("actorCellId"), int) and action["actorCellId"] not in my_cells):
+                champion = name(action.get("championId"))
+                if champion and champion not in shown:
+                    enemy_unassigned.append(champion)
+                    shown.add(champion)
 
     bans = []
     raw_bans = session.get("bans") if isinstance(session.get("bans"), dict) else {}

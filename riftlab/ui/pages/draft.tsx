@@ -72,7 +72,7 @@ function DraftPlanner({ dataset }: { dataset: Row }) {
   // the client's draft actually changes.
   const liveKey = live?.state === "active" ? JSON.stringify([live.side, live.my_role, live.allies, live.ally_unassigned,
     live.enemies, live.enemy_unassigned, live.bans]) : "";
-  const fromClient = useMemo(() => liveKey ? liveDraft(live!, known, side) : null, [liveKey, known]);
+  const fromClient = useMemo(() => liveKey ? liveDraft(live!, known, side, (c, r) => agg.stats.get(`${c}|${r}`)?.games ?? 0) : null, [liveKey, known, agg]);
   useEffect(() => {
     if (!fromClient) return;
     setBoard(fromClient.board);

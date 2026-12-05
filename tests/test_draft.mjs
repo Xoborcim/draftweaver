@@ -127,6 +127,18 @@ test("live champion select fills the board without guessing enemy roles", () => 
   assert.equal(liveDraft({ side: "?" }, known).side, null);
 });
 
+test("enemy picks without a lane go to their most-played free lane; the rest stay flex", () => {
+  const known = new Set(["Ahri", "Jinx", "Thresh", "Garen", "Yone"]);
+  const games = { "Thresh|UTILITY": 90, "Thresh|BOTTOM": 2, "Garen|TOP": 80, "Jinx|BOTTOM": 95, "Yone|MIDDLE": 50, "Yone|TOP": 40 };
+  const lanes = (c, r) => games[`${c}|${r}`] ?? 0;
+  const live = { side: "blue", allies: { MIDDLE: "Ahri" }, enemies: { MIDDLE: "Syndra" },
+                 enemy_unassigned: ["Thresh", "Garen", "Jinx", "Yone"] };
+  const result = liveDraft(live, new Set([...known, "Syndra"]), "blue", lanes);
+  // Yone's main lane (MIDDLE) is taken, so he goes to his next lane (TOP)… which Garen already holds: flex.
+  assert.deepEqual(result.board.red, { MIDDLE: "Syndra", UTILITY: "Thresh", TOP: "Garen", BOTTOM: "Jinx" });
+  assert.deepEqual(result.unassignedEnemies, ["Yone"]);
+});
+
 test("live board drives the engine: picked, banned and flex enemies are never suggested", () => {
 
   const agg = aggregate(dataset, {});

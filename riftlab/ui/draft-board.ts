@@ -42,13 +42,16 @@ export function snapshotAge(matches: { timestamp: number }[], now = Date.now()) 
   return { newest, days: Math.floor((now - newest) / 86_400_000) };
 }
 
+const LANES = { TOP: 1, JUNGLE: 1, MIDDLE: 1, BOTTOM: 1, UTILITY: 1 };
+
 export type LiveDraft = { board: Board; side: Side | null; role: string | null; unassignedEnemies: string[]; unavailable: string[] };
 
 /** Board from the local client's champion select (/live/champ-select, state "active"). Only champions the dataset
     knows go on the board; any other pick or ban (for example a champion newer than the snapshot) is still kept out of
-    the suggestions through `unavailable`. Enemy picks without a known role go to `unassignedEnemies`, which the
-    engine treats as possible flex picks instead of guessing their lane. */
-export function liveDraft(live: Record<string, any>, known: Set<string>, fallbackSide: Side = "blue"): LiveDraft {
+    the suggestions through `unavailable`. The client hides enemy lanes, so each enemy pick goes to its most-played
+    free lane in the dataset (`laneGames`); one with no such lane goes to `unassignedEnemies`, a possible flex pick. */
+export function liveDraft(live: Record<string, any>, known: Set<string>, fallbackSide: Side = "blue",
+  laneGames: (champion: string, role: string) => number = () => 0): LiveDraft {
   const side: Side | null = live.side === "blue" || live.side === "red" ? live.side : null;
   const mine: Side = side ?? fallbackSide, theirs: Side = mine === "blue" ? "red" : "blue";
   const board: Board = { blue: {}, red: {}, bans: [] };
@@ -63,7 +66,13 @@ export function liveDraft(live: Record<string, any>, known: Set<string>, fallbac
   for (const [role, champion] of Object.entries(live.enemies ?? {})) place(champion, c => { board[theirs][role] = c; });
   for (const champion of live.bans ?? []) place(champion, c => { if (board.bans.length < MAX_BANS) board.bans.push(c); });
   for (const champion of live.ally_unassigned ?? []) place(champion, c => { unavailable.push(c); });
+  // The client hides enemy lanes: put each enemy pick in its most-played free lane in the dataset (editable on the
+  // board). Only a champion with no free lane it is ever played in stays off the board, as a possible flex pick.
   const unassignedEnemies: string[] = [];
-  for (const champion of live.enemy_unassigned ?? []) place(champion, c => { unassignedEnemies.push(c); });
+  for (const champion of live.enemy_unassigned ?? []) place(champion, c => {
+    const lane = Object.keys(LANES).filter(r => !board[theirs][r] && laneGames(c, r) > 0)
+      .sort((a, b) => laneGames(c, b) - laneGames(c, a))[0];
+    if (lane) board[theirs][lane] = c; else unassignedEnemies.push(c);
+  });
   return { board, side, role: typeof live.my_role === "string" ? live.my_role : null, unassignedEnemies, unavailable };
 }

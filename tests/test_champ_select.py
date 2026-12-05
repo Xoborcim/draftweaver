@@ -148,3 +148,17 @@ def test_odd_shapes_and_missing_champion_names(tmp_path):
     lock = tmp_path / "lockfile"
     empty = LcuReader(find_lockfile=lambda: lock, transport=httpx.MockTransport(no_names))
     assert empty.read()["state"] == "error"  # never an "active" board silently missing every pick
+
+
+def test_locked_enemy_pick_only_in_actions_is_still_shown():
+    names = {103: "Ahri", 222: "Jinx", 412: "Thresh"}
+    data = {"localPlayerCellId": 1,
+            "myTeam": [{"cellId": 1, "championId": 103, "assignedPosition": "middle"}],
+            "theirTeam": [{"cellId": 6, "championId": 0}, {"cellId": 7, "championId": 412}],
+            "actions": [[{"type": "pick", "completed": True, "actorCellId": 6, "championId": 222},
+                         {"type": "pick", "completed": True, "actorCellId": 7, "championId": 412},
+                         {"type": "pick", "completed": True, "actorCellId": 1, "championId": 103},
+                         {"type": "pick", "completed": False, "actorCellId": 8, "championId": 64}]]}
+    result = summarize(data, names)
+    assert result["enemy_unassigned"] == ["Thresh", "Jinx"]  # no duplicates, no ally, no unfinished hover
+    assert result["allies"] == {"MIDDLE": "Ahri"}
