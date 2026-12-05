@@ -377,17 +377,21 @@ class GroupService:
                          target_kind="account", target_ref=account_ref, client_ref=client.ref)
 
     def claims(self, access: Access, group_ref):
-        links, a, u = schema.league_account_links, schema.league_accounts, schema.auth_users
+        links, a, u, ga = schema.league_account_links, schema.league_accounts, schema.auth_users, schema.group_league_accounts
         grant = self._admin(access, group_ref, "claim.list")
         with self.database.read() as connection:
             rows = connection.execute(select(links.c.public_id, links.c.status, links.c.created_at, a.c.public_id
-                                             .label("account"), a.c.riot_id, u.c.public_id.label("user"), u.c.username)
+                                             .label("account"), a.c.riot_id, u.c.public_id.label("user"), u.c.username,
+                                             ga.c.status.label("account_status"))
                                       .select_from(links.join(a, a.c.id == links.c.account_id)
-                                                   .join(u, u.c.id == links.c.user_id))
+                                                   .join(u, u.c.id == links.c.user_id)
+                                                   .outerjoin(ga, (ga.c.group_id == links.c.group_id)
+                                                              & (ga.c.account_id == links.c.account_id)))
                                       .where(links.c.group_id == grant.id, links.c.status != "ended")
                                       .order_by(a.c.riot_id, links.c.created_at)).mappings().all()
         return [{"id": row["public_id"], "status": row["status"], "account": row["account"], "riot_id": row["riot_id"],
-                 "user": row["user"], "username": row["username"], "created_at": _iso(row["created_at"])} for row in rows]
+                 "user": row["user"], "username": row["username"], "account_status": row["account_status"],
+                 "created_at": _iso(row["created_at"])} for row in rows]
 
     def verify_claim(self, access: Access, group_ref, claim_ref, client: Client):
         links = schema.league_account_links
@@ -397,6 +401,11 @@ class GroupService:
                 links.c.public_id == claim_ref, links.c.group_id == grant.id, links.c.status != "ended")).first()
             if claim is None:
                 raise not_found()
+            ga = schema.group_league_accounts
+            tracked = connection.execute(select(ga.c.status).where(
+                ga.c.group_id == grant.id, ga.c.account_id == claim.account_id)).scalar()
+            if tracked != "tracked":
+                raise conflict("This Riot ID has not been looked up yet; approve the claim once the account is tracked.")
             if claim.status == "verified":
                 return {"id": claim_ref, "status": "verified"}
             try:
@@ -423,18 +432,21 @@ class GroupService:
 
     # ------------------------------------------------------------------------------------------ my accounts
     def my_accounts(self, access: Access):
-        links, a, g = schema.league_account_links, schema.league_accounts, schema.auth_groups
+        links, a, g, ga = schema.league_account_links, schema.league_accounts, schema.auth_groups, schema.group_league_accounts
         with self.database.read() as connection:
             rows = connection.execute(select(links.c.public_id, links.c.status, links.c.is_main, links.c.created_at,
                                              links.c.verified_at, links.c.ended_at, links.c.end_reason,
                                              a.c.public_id.label("account"), a.c.riot_id, a.c.region,
-                                             g.c.public_id.label("group"))
+                                             g.c.public_id.label("group"), ga.c.status.label("account_status"))
                                       .select_from(links.join(a, a.c.id == links.c.account_id)
-                                                   .join(g, g.c.id == links.c.group_id))
+                                                   .join(g, g.c.id == links.c.group_id)
+                                                   .outerjoin(ga, (ga.c.group_id == links.c.group_id)
+                                                              & (ga.c.account_id == links.c.account_id)))
                                       .where(links.c.user_id == access.principal.user_id)
                                       .order_by(links.c.created_at.desc())).mappings().all()
         return [{"id": row["public_id"], "account": row["account"], "riot_id": row["riot_id"], "region": row["region"],
                  "group": row["group"], "status": row["status"], "main": bool(row["is_main"]),
+                 "account_status": row["account_status"],
                  "verification": "admin_approved" if row["status"] == "verified" else None,
                  "created_at": _iso(row["created_at"]), "verified_at": _iso(row["verified_at"]),
                  "ended_at": _iso(row["ended_at"]), "end_reason": row["end_reason"]} for row in rows]
@@ -456,6 +468,59 @@ class GroupService:
             audit.record(connection, "account.claimed", actor=access.principal.user_id, group=grant.group.id,
                          target_kind="account", target_ref=account_ref, client_ref=client.ref)
         return {"id": ref, "status": "claimed"}
+
+    def link_own_account(self, access: Access, group_ref, riot_id, region, platform, client: Client):
+        """A member ties their own League account to themselves by Riot ID, without waiting for an administrator.
+
+        If the group already tracks that Riot ID, this is a normal claim. Otherwise it files the same pending request
+        an administrator would (no PUUID, no data) with the member's claim on it; the operator's usual resolution step
+        (worker Account-V1 lookup or ``approve-request``) then tracks it and the claim follows. Either way the link is
+        a claim: an administrator's approval is still what marks it as owned (never Riot verification)."""
+        riot_id = clean_label(riot_id, field="Riot ID", maximum=40)
+        name, _, tag = riot_id.partition("#")
+        if not name.strip() or not tag.strip() or "#" in tag:
+            raise invalid_request("Riot IDs have the form name#tag.")
+        region, platform = _region(region), _platform(platform)
+        a, ga, links = schema.league_accounts, schema.group_league_accounts, schema.league_account_links
+        grant = access.group(group_ref)
+        me = access.principal.user_id
+        with self.database.transaction() as connection:
+            now = utcnow()
+            rows = connection.execute(select(a.c.id, a.c.public_id, a.c.riot_id, ga.c.status)
+                                      .select_from(ga.join(a, a.c.id == ga.c.account_id))
+                                      .where(ga.c.group_id == grant.id, ga.c.status.in_(("tracked", "requested")),
+                                             a.c.region == region)).all()
+            same = [r for r in rows if (r.riot_id or "").casefold() == riot_id.casefold()]
+            match = next((r for r in same if r.status == "tracked"), None) or next(iter(same), None)
+            if match is None:
+                mine = connection.execute(select(func.count()).select_from(ga).where(
+                    ga.c.group_id == grant.id, ga.c.status == "requested", ga.c.requested_by == me)).scalar()
+                pending = connection.execute(select(func.count()).select_from(ga).where(
+                    ga.c.group_id == grant.id, ga.c.status == "requested")).scalar()
+                if mine >= 3 or pending >= 20:
+                    raise conflict("Too many pending account requests.")
+                ref = public_id()
+                account_id = connection.execute(insert(a).values(
+                    public_id=ref, puuid=None, region=region, platform=platform, riot_id=riot_id, source="requested",
+                    created_at=now, updated_at=now).returning(a.c.id)).scalar()
+                connection.execute(insert(ga).values(group_id=grant.id, account_id=account_id, status="requested",
+                                                     withheld=False, requested_by=me, created_at=now, updated_at=now))
+                audit.record(connection, "account.requested", actor=me, group=grant.id, target_kind="account",
+                             target_ref=ref, client_ref=client.ref, details={"via": "member_link"})
+                status = "requested"
+            else:
+                account_id, ref, status = match.id, match.public_id, match.status
+            existing = connection.execute(select(links.c.public_id, links.c.status).where(
+                links.c.account_id == account_id, links.c.user_id == me, links.c.status != "ended")).first()
+            if existing is not None:
+                return {"id": existing.public_id, "status": existing.status, "account": ref, "riot_id": riot_id,
+                        "account_status": status}
+            link = public_id()
+            connection.execute(insert(links).values(public_id=link, account_id=account_id, user_id=me,
+                                                    group_id=grant.id, status="claimed", is_main=False, created_at=now))
+            audit.record(connection, "account.claimed", actor=me, group=grant.id, target_kind="account",
+                         target_ref=ref, client_ref=client.ref, details={"via": "member_link"})
+        return {"id": link, "status": "claimed", "account": ref, "riot_id": riot_id, "account_status": status}
 
     def _own_link(self, connection, access, claim_ref):
         links = schema.league_account_links

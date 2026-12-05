@@ -88,12 +88,12 @@ export function ContextSelectors({ connection, collapsed }: { connection: Connec
     <Link to="/account" className="who"><div className="avatar">{(c.user?.display_name ?? "?").slice(0, 2)}</div>
       <div><strong data-testid="user-name">{c.user?.display_name ?? "Not signed in"}</strong><small>{c.user ? `@${c.user.username}${c.role ? " · " + c.role : ""}` : statusText(c)}</small></div></Link>
     {c.groups.length > 1 && <label className="field"><span>Group</span>
-      <select data-testid="group-select" disabled={busy} value={c.selection?.group ?? c.groups[0]?.id ?? ""} onChange={e => run(connectionAction("select", { group: e.target.value }))}>
+      <select data-testid="group-select" disabled={busy} value={c.group?.id ?? ""} onChange={e => run(connectionAction("select", { group: e.target.value }))}>
         {c.groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>}
     {c.groups.length === 1 && <small className="fine" data-testid="group-name">Group: {c.groups[0].name}</small>}
     {c.user && <label className="field"><span>Viewing</span>
       <select data-testid="account-select" disabled={busy || !tracked.length} value={c.selection?.account ?? ""}
-        onChange={e => run(connectionAction("select", { group: c.selection?.group ?? c.groups[0]?.id, account: e.target.value }))}>
+        onChange={e => run(connectionAction("select", { group: c.group?.id, account: e.target.value }))}>
         {!tracked.length && <option value="">No tracked accounts</option>}
         {tracked.map(a => <option key={a.id} value={a.id}>{a.riot_id}</option>)}</select></label>}
   </div>;

@@ -865,6 +865,30 @@ def test_request_for_an_already_tracked_puuid_merges_and_closes_the_placeholder(
     assert sync.jobs(kind="resolve_account")[0]["result"]["merged"] is True
 
 
+def test_self_linked_request_keeps_the_claim_when_the_worker_resolves_it(sync):
+    name, puuid = fixtures.FRIENDS[0]                     # known to the server: resolution merges into that account
+    with sync.database.read() as connection:
+        known = connection.execute(select(schema.league_accounts.c.public_id).where(
+            schema.league_accounts.c.puuid == puuid)).scalar()
+    assert sync.call("DELETE", f"/v1/groups/{sync.group}/accounts/{known}").status_code == 204  # not in this group now
+    linked = sync.call("POST", "/v1/me/accounts/link",
+                       json={"group": sync.group, "riot_id": f"{name}#TEST", "region": "americas", "platform": "na1"})
+    assert linked.status_code == 201, linked.text
+    body = linked.json()
+    assert body["account_status"] == "requested", body     # tracked elsewhere on the server, not in this group's list
+    with sync.database.read() as connection:
+        row = connection.execute(select(schema.league_accounts.c.id, schema.group_league_accounts.c.group_id)
+                                 .select_from(schema.league_accounts.join(schema.group_league_accounts))
+                                 .where(schema.league_accounts.c.public_id == body["account"])).first()
+    _resolve(sync, row)
+    sync.drain()
+    claim = next(c for c in sync.call("GET", "/v1/me/accounts").json()["accounts"] if c["id"] == body["id"])
+    with sync.database.read() as connection:
+        target = connection.execute(select(schema.league_accounts.c.public_id).where(
+            schema.league_accounts.c.puuid == puuid)).scalar()
+    assert claim["account"] == target and claim["account_status"] == "tracked" and claim["status"] == "claimed"
+
+
 def test_unknown_riot_id_fails_clearly_and_leaves_the_request_pending(sync):
     row = _request(sync, "Nobody Here#NOPE")
     _resolve(sync, row)

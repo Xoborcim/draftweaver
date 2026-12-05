@@ -72,6 +72,20 @@ docker compose run --rm tools sync activate-live --yes --approved-by your_userna
 
 Stop collection with `docker compose run --rm tools sync deactivate-live`.
 
+## Members' League accounts
+
+A new group starts with no tracked League account; the administrator's role and the Administration screens work
+from the start. Members link their own Riot ID under Account › My League accounts (an administrator can also enter
+one under Administration › Tracked League accounts). Each waits as *requested* until the worker looks it up, which
+needs live collection:
+
+```sh
+docker compose run --rm tools sync resolve-request --group GROUP_ID --riot-id 'Name#TAG'
+```
+
+`docker compose run --rm tools auth users` shows the group id. Then approve the member's claim under Administration ›
+Ownership claims; approval is the administrator's word, never a Riot verification.
+
 ## Updates and data
 
 Pull the next version of the code, run `docker compose build init`, then run `docker compose up -d --no-build` again.

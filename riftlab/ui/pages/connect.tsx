@@ -122,7 +122,7 @@ function SessionPanel({ connection: c }: { connection: Connection }) {
       <dl className="facts" data-testid="session-info">
         <dt>Signed in as</dt><dd><strong>{c.user.display_name}</strong> (@{c.user.username})</dd>
         <dt>Status</dt><dd data-testid="session-status">{c.status}</dd>
-        <dt>Group</dt><dd>{c.groups.find(g => g.id === c.selection?.group)?.name ?? c.groups[0]?.name ?? "No group"}{c.role && <span className="badge soft">{c.role}</span>}</dd>
+        <dt>Group</dt><dd>{c.group?.name ?? "No group"}{c.role && <span className="badge soft">{c.role}</span>}</dd>
         <dt>Viewing</dt><dd>{c.selection?.riotId ?? "No tracked account"}</dd>
         <dt>Last refresh</dt><dd>{c.lastRefresh ? ago(c.lastRefresh) : "—"}</dd>
         <dt>Session storage</dt><dd>{c.persistentSession ? "Encrypted with Windows (DPAPI) — stays signed in after restart" : "This run only (Windows encryption unavailable)"}</dd>
@@ -288,20 +288,33 @@ function ClaimsPanel({ connection: c, toast }: { connection: Connection; toast(m
   const { busy, error, run } = useAction();
   const [pick, setPick] = useState("");
   const tracked = c.accounts.filter(a => a.status === "tracked");
+  const [riotId, setRiotId] = useState(""), [platform, setPlatform] = useState("na1");
   const act = (work: () => Promise<unknown>, message: string) => run(async () => { await work(); await connectionAction("refresh"); mine.reload(); toast(message); });
-  return <Panel title="My League accounts" info="Claiming says an account is yours. A group administrator may approve it; that approval is not a Riot verification.">
+  const link = () => act(async () => {
+    const result = await remote("POST", "/v1/me/accounts/link", { group: c.group?.id, riot_id: riotId.trim(), region: REGION_OF[platform], platform });
+    setRiotId("");
+    return result;
+  }, "League account linked. A group administrator approves ownership.");
+  return <Panel title="My League accounts" info="Linking or claiming says an account is yours. A group administrator may approve it; that approval is not a Riot verification.">
+    {c.group && <form className="inline-form" data-testid="link-form" onSubmit={e => { e.preventDefault(); link(); }}>
+      <input placeholder="Your Riot ID (Name#TAG)" value={riotId} onChange={e => setRiotId(e.target.value)} maxLength={40} data-testid="link-riot-id" />
+      <select aria-label="Server" value={platform} onChange={e => setPlatform(e.target.value)} data-testid="link-platform">{PLATFORMS.map(p => <option key={p} value={p}>{p.toUpperCase()}</option>)}</select>
+      <button type="submit" disabled={busy || !/^[^#]{3,}#[^#]{2,}$/.test(riotId.trim())} data-testid="link-submit">Link my account</button></form>}
+    <p className="fine">Link your own League account by Riot ID. If your group does not track it yet, the server looks it up the next
+      time the operator resolves requests; your matches appear once it is tracked.</p>
     <RemoteBlock state={mine} label="Loading your accounts…">{data => {
       const rows = (data.accounts ?? []).filter((r: Row) => r.status !== "ended");
       return rows.length ? <DataTable dense rows={rows} columns={[
         { key: "riot_id", label: "Account", render: r => <>{r.riot_id}{r.main && <span className="badge gold">Main</span>}</>, sort: r => r.riot_id },
         { key: "group", label: "Group", render: r => c.groups.find(g => g.id === r.group)?.name ?? r.group },
-        { key: "status", label: "Ownership", render: r => <span className={cls("badge", r.status === "verified" ? "green" : "soft")} data-testid="ownership">{ownership(r.status, r.verification)}</span> },
+        { key: "status", label: "Ownership", render: r => <><span className={cls("badge", r.status === "verified" ? "green" : "soft")} data-testid="ownership">{ownership(r.status, r.verification)}</span>
+          {r.account_status === "requested" && <span className="badge gold" data-testid="link-pending" title="The server has not looked up this Riot ID yet.">Waiting for lookup</span>}</> },
         { key: "actions", label: "", render: r => <span className="row-actions tight">
           {!r.main && <button className="ghost small" disabled={busy} onClick={() => act(() => remote("PUT", `/v1/me/accounts/${r.id}/main`), "Main account set.")}>Set as main</button>}
           <button className="ghost small" disabled={busy} onClick={() => act(() => remote("DELETE", `/v1/me/accounts/${r.id}`), "Claim ended.")}>End claim</button></span> },
-      ]} /> : <Empty title="No claimed accounts">Claim a tracked account below if it is yours.</Empty>;
+      ]} /> : <Empty title="No linked accounts">Link your League account above, or claim a tracked account below if it is yours.</Empty>;
     }}</RemoteBlock>
-    {tracked.length > 0 && <form className="inline-form" onSubmit={e => { e.preventDefault(); if (pick) act(() => remote("POST", "/v1/me/accounts", { group: c.selection?.group ?? c.groups[0]?.id, account: pick }), "Claim recorded."); }}>
+    {tracked.length > 0 && <form className="inline-form" onSubmit={e => { e.preventDefault(); if (pick) act(() => remote("POST", "/v1/me/accounts", { group: c.group?.id, account: pick }), "Claim recorded."); }}>
       <select value={pick} onChange={e => setPick(e.target.value)} data-testid="claim-account"><option value="">Claim a tracked account…</option>
         {tracked.map(a => <option key={a.id} value={a.id}>{a.riot_id}</option>)}</select>
       <button type="submit" disabled={busy || !pick} data-testid="claim-submit">Claim</button></form>}
@@ -334,7 +347,7 @@ export function AdminPage() {
   useCrumbs([{ label: "Administration" }], []);
   if (!c) return <Loading />;
   if (c.mode !== "connected" || !c.user) return <NotConnected what="Group administration" />;
-  const group = c.selection?.group ?? c.groups[0]?.id;
+  const group = c.group?.id;
   if (!group) return <div className="page"><Empty title="No group">You are not a member of any group on this server.</Empty></div>;
   if (c.role !== "admin") return <div className="page"><Failure kind="forbidden" error="Only group administrators can manage the group. Ask an administrator for changes." /></div>;
   return <AdminScreens key={group + ":" + c.generation} group={group} connection={c} />;
@@ -446,7 +459,8 @@ function ClaimsAdmin({ base, toast }: { base: string; toast(m: string): void }) 
       { key: "status", label: "Status", render: r => <span className={cls("badge", r.status === "verified" ? "green" : "gold")}>{ownership(r.status, r.status === "verified" ? "admin_approved" : null)}</span> },
       { key: "created", label: "Claimed", render: r => when(r.created_at) },
       { key: "actions", label: "", render: r => <span className="row-actions tight">
-        {r.status !== "verified" && <button className="small" disabled={busy} data-testid="claim-approve" onClick={() => act(() => remote("POST", `${base}/claims/${r.id}/verify`), "Claim approved (admin-approved, not Riot-verified).")}>Approve</button>}
+        {r.status !== "verified" && r.account_status === "requested" && <span className="badge gold" title="Approve once the server has looked up this Riot ID.">Waiting for lookup</span>}
+        {r.status !== "verified" && r.account_status !== "requested" && <button className="small" disabled={busy} data-testid="claim-approve" onClick={() => act(() => remote("POST", `${base}/claims/${r.id}/verify`), "Claim approved (admin-approved, not Riot-verified).")}>Approve</button>}
         <button className="ghost small" disabled={busy} onClick={() => act(() => remote("DELETE", `${base}/claims/${r.id}`), "Claim rejected.")}>{r.status === "verified" ? "Revoke" : "Reject"}</button></span> },
     ]} />}</RemoteBlock>
     <Diagnostic diagnosis={error} />

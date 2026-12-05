@@ -29,7 +29,11 @@ export function DataSyncPage() {
   const c = useConnection();
   useCrumbs([{ label: "Data sync" }], []);
   const group = c?.selection?.group, account = c?.selection?.account;
-  if (!group || !account) return <div className="page"><Empty title="Choose an account">Select a group and account at the top to see its synchronization.</Empty></div>;
+  if (!group || !account) return <div className="page"><Empty title={c?.group && !c.accounts.some(a => a.status === "tracked") ? "No tracked League account yet" : "Choose an account"}>
+    {c?.group && !c.accounts.some(a => a.status === "tracked")
+      ? c.role === "admin" ? <>This group does not track any League account yet. Add the first one under <a href="#/admin" data-testid="sync-go-admin">Administration › Tracked accounts</a>.</>
+        : <>This group does not track any League account yet. Your group administrator adds them.</>
+      : "Select a group and account at the top to see its synchronization."}</Empty></div>;
   const base = `/v1/groups/${encodeURIComponent(group)}/accounts/${encodeURIComponent(account)}/sync`;
   return <div className="page" data-testid="data-sync-page"><div className="grid-main"><div className="col">
     <AccountSync key={base} base={base} />

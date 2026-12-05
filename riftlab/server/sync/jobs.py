@@ -556,6 +556,7 @@ def resolve_account(worker, job):
                 connection.execute(update(ga).where(ga.c.group_id == group_id, ga.c.account_id == request.id)
                                    .values(status="removed", updated_at=now))
                 target, ref = existing.id, existing.public_id
+                operator.move_links(connection, group_id, request.id, target)
             operator._seen_name(connection, target, found["riot_id"], now)
             operator._track(connection, group_id, target, ref, now)
             audit.record(connection, "account.resolved", group=group_id, target_kind="account", target_ref=ref,
