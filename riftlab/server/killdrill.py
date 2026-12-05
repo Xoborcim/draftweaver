@@ -21,7 +21,8 @@ from sqlalchemy import select
 
 from riftlab.server.auth.passwords import Hasher
 from riftlab.server.db import schema
-from riftlab.server.m3check import Checker
+from riftlab.server.auth import operator
+from riftlab.server.m3check import STAGING_ADMIN, Checker
 from riftlab.server.m4check import _admin
 from riftlab.server.m5check import _accounts
 
@@ -29,7 +30,7 @@ BACKFILL = 150
 
 
 def _progress(database, account):
-    with database.connect() as connection:
+    with database.read() as connection:
         row = connection.execute(
             select(schema.sync_accounts.c.state, schema.sync_accounts.c.backfill_state, schema.sync_accounts.c.backfill_imported)
             .select_from(schema.sync_accounts.join(schema.league_accounts,
@@ -39,7 +40,7 @@ def _progress(database, account):
 
 
 def _sync_jobs(database, since):
-    with database.connect() as connection:
+    with database.read() as connection:
         rows = connection.execute(select(schema.job_queue.c.id, schema.job_queue.c.kind, schema.job_queue.c.state,
                                          schema.job_queue.c.attempts, schema.job_queue.c.error)
                                   .where(schema.job_queue.c.kind.like("sync_%"), schema.job_queue.c.created_at >= since)).all()
@@ -50,7 +51,9 @@ def start(database, base_url, mock_url="http://mock-riot:8099", *, timeout=300):
     c = Checker(database, base_url)
     mock = httpx.Client(base_url=mock_url, timeout=30)
     mock.post("/_mock/clear", json={})
-    admin, group = _admin(c, database, Hasher(1))
+    admin, _ = _admin(c, database, Hasher(1))
+    # Its own group: tracking the fixture friends in the staging group would change what the M4 checks expect.
+    group = operator.create_group(database, name=f"Kill drill {c.run}", admin_username=STAGING_ADMIN)["group"]
     account = _accounts(database, group)[2]
     base = f"/v1/groups/{group}/accounts/{account}/sync"
     c.call("PATCH", base + "/settings", admin, json={"enabled": True, "periodic": False, "backfill_max_matches": 200})
