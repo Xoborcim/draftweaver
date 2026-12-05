@@ -5,7 +5,10 @@ Date: 2026-12-05. Branch `feature/m5-match-sync` (not pushed, not merged). Goal:
 
 ## 1. Verdict
 
-All required functionality (A–P) is implemented and verified, with the limitations in section 5. What remains are
+All required functionality (A–P) is implemented and verified, with the limitations in section 5. Since then (3bf704a):
+fresh-server onboarding with zero tracked accounts is fixed, and members can link their own League account; both
+verified in the real Electron window against a new database (`tests/e2e/run_fresh_onboarding.py`); full suite 448
+passed, 8 skipped. What remains are
 the owner's go-live steps (section 6), which by design are never done autonomously.
 
 ## 2. Evidence
@@ -35,10 +38,13 @@ Staging stack (with the synthetic Riot service) on the same Linux Docker host, c
   ed1e94d).
 * A subsequent standalone M5 run passed **45 of 45** checks, including opening the shared match from the friend's
   account. This was a targeted rerun of the synchronization checks.
-* Worker SIGKILL drill: the worker was killed at 6 imported matches. The verification phase crashed because it
-  referenced an incorrect table name. The staging PostgreSQL records show that the same backfill subsequently
-  finished on its second attempt with 8 imported matches. The mock service's original counters were unavailable
-  after restart, so this run establishes retry and progress but leaves the during-crash download count unverified.
+* Worker SIGKILL drill (2026-12-05, 3bf704a plus the drill fixes, fresh staging database, 300 synthetic matches):
+  **7 of 7**. The worker was killed with SIGKILL while a 150-match backfill was importing (5 matches in); on restart
+  it logged one interrupted job recovered, that job finished on its second attempt, the backfill continued to 82
+  matches and stopped at its limit, no synchronization job failed, the API stayed ready, and the database holds no
+  duplicate participants and no incomplete match. An earlier run showed the one download in flight at the kill being
+  fetched again (expected: it was never stored). Fixes to the drill itself: it now uses the synthetic owner (in every
+  match) and a depth beyond earlier runs, and checks storage instead of assuming no re-download.
 
 ## 4. Real League client validation (2026-12-05)
 
