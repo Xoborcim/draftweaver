@@ -37,9 +37,9 @@ scheduling remain the owner's steps.
 | K | Draft Buddy integrating the recovered engine and the 25k dataset (with provenance) | ✅ | Manual planning (095865c, d45d3cf, reviewed). Riot cleared live use (2026-12-04): "Follow champion select" reads this PC's League client (lockfile, loopback, Riot CA verified), returns only phase, side, own role, picks and bans; enemy picks without a role are flex options, unknown champions are never guessed; nothing is uploaded. Real-client check pending a game on ThePC |
 | L | Adaptive coaching | ✅ | 09fd7fe: recurring patterns with Wilson lower bound > 1/3 (≥10 games), changes with Welch t intervals (false-positive rate ≤7% in simulation), goals suggested from the player's own distribution |
 | M | Post-game experience | ✅ | 17325b5: summary, above/below usual (n≥8), up to 3 next-game priorities from missed goals and repeated patterns, team shares |
-| N | Live collector and overlay preserved | 🟡 | Real-game validation awaits authorization |
+| N | Live collector and overlay preserved | ✅ | Validated on the owner's real client 2026-12-05 (22-v1-acceptance §4): 261 samples at ~1 s, CS reported in steps of 10, disconnect handled; Python 3.13 certificate defect fixed (aa66c94). Overlay real-time gates stay off by design |
 | O | Coherent UX under the Draftweaver identity | ✅ | 65dea47: Draftweaver identity across the desktop app; Launch Draftweaver.cmd |
-| P | Production readiness (installer, releases, images, deployment, backups, monitoring, onboarding, administration docs) | 🟡 | Install Draftweaver.cmd and docs/GETTING-STARTED.md for members; deploy/build_desktop_zip.py (committed files only); deploy/group/ and the go-live runbook (21); Account-V1 resolution for requested Riot IDs (worker-only, tested). Remaining: prebuilt images, homelab dry run of the group stack |
+| P | Production readiness (installer, releases, images, deployment, backups, monitoring, onboarding, administration docs) | ✅ | Member installer and zip; group package deployed and verified on a clean Linux Docker host (config, build, ready, HTTPS refusal, secrets isolation, encrypted backup and isolated restore, update in place, reboot recovery); prebuilt image archive verified (load, up --no-build). 22-v1-acceptance |
 
 ## Increment order
 

@@ -257,8 +257,11 @@ def _attach(database, group, riot_id):
     try:
         return operator.attach_account(database, group_ref=group, riot_id=riot_id)["account"]
     except operator.OperatorError:  # staging without that archive account: a synthetic placeholder
-        return operator.attach_account(database, group_ref=group, riot_id=riot_id, synthetic=True,
-                                       puuid="SYNTHETIC-" + secrets.token_hex(8))["account"]
+        # Its own Riot ID: reusing the fixture's would make that Riot ID ambiguous on every later run (409).
+        token = secrets.token_hex(8)
+        name, _, tag = riot_id.rpartition("#")
+        return operator.attach_account(database, group_ref=group, riot_id=f"{name} {token[:4]}#{tag}", synthetic=True,
+                                       puuid="SYNTHETIC-" + token)["account"]
 
 
 def _fresh_member(c, admin, group, name):
