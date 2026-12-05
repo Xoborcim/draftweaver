@@ -75,3 +75,6 @@ deploy/group/group-config/
 deploy/group/reports/
 deploy/group/group.ids.env
 !deploy/group/init-group-secrets.sh
+
+# Saved group server images (deploy/group/save-images.sh)
+deploy/group/draftweaver-group-images-*

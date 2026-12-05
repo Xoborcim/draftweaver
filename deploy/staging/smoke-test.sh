@@ -66,7 +66,7 @@ fi
 log ""; log "## Build and startup"
 if [ "${1:-}" != "--no-build" ]; then
   start=$SECONDS
-  if "${COMPOSE[@]}" build --pull >>"reports/build-${STAMP}.log" 2>&1; then
+  if "${COMPOSE[@]}" build --pull migrate >>"reports/build-${STAMP}.log" 2>&1; then  # one service: all share the image (parallel builds race)
     pass "clean image build ($((SECONDS - start)) s)"
   else
     fail "clean image build" "see reports/build-${STAMP}.log"; log "Aborting: no image."; exit 1

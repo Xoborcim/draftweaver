@@ -102,7 +102,9 @@ class LcuReader:
             if not names:  # without names every pick would be dropped; say so instead of showing an empty board
                 return {"state": "error", "message": "The League client has not provided champion names yet; try again in a moment."}
             return {"state": "active", **summarize(session, names)}
-        except (httpx.TransportError, ssl.SSLError):
+        except (httpx.TransportError, ssl.SSLError) as error:
+            if "CERTIFICATE" in str(error).upper() or isinstance(error, ssl.SSLError):
+                return {"state": "error", "message": "The League client's certificate could not be verified."}
             return {"state": "not_running"}
         except (ClientError, AttributeError, KeyError, TypeError, ValueError):
             return {"state": "error", "message": "The League client answered in an unexpected way."}

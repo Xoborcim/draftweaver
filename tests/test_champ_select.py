@@ -113,8 +113,13 @@ def test_unreachable_client_and_untrusted_tls(tmp_path):
     assert LcuReader(find_lockfile=lambda: lock, timeout=0.5).read() == {"state": "not_running"}
 
     def refuse(request):
-        raise httpx.ConnectError("certificate verify failed")
-    assert LcuReader(find_lockfile=lambda: lock, transport=httpx.MockTransport(refuse)).read() == {"state": "not_running"}
+        raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    # A certificate failure is reported as an error, not hidden as "client not running".
+    assert LcuReader(find_lockfile=lambda: lock, transport=httpx.MockTransport(refuse)).read()["state"] == "error"
+
+    def closed(request):
+        raise httpx.ConnectError("connection refused")
+    assert LcuReader(find_lockfile=lambda: lock, transport=httpx.MockTransport(closed)).read() == {"state": "not_running"}
 
 
 def test_desktop_route_is_local(archive, directory, tmp_path):

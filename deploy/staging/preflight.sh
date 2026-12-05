@@ -64,7 +64,7 @@ fi
 echo "== image and volumes"
 tag=$(sed -n 's/^STAGING_IMAGE_TAG=//p' staging.env); image="draftweaver-staging-server:${tag}"
 if ! docker image inspect "$image" >/dev/null 2>&1; then
-  bad "image ${image} built" "docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env build"
+  bad "image ${image} built" "docker compose -p draftweaver-staging -f compose.staging.yml --env-file staging.env --env-file staging.ids.env build migrate"
   echo "preflight: ${OK} ok, ${BAD} failed"; exit 1
 fi
 image_user=$(docker image inspect "$image" --format '{{.Config.User}}')

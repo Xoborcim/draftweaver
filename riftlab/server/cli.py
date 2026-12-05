@@ -154,6 +154,13 @@ def main(argv=None):
     m5.add_argument("--base-url", default="http://api:8443")
     m5.add_argument("--mock-url", default="http://mock-riot:8099")
     m5.add_argument("--report", type=Path)
+    kd = commands.add_parser("kill-drill", help="Staging only: worker SIGKILL drill during a backfill (synthetic)")
+    kd.add_argument("phase", choices=("start", "finish"))
+    kd.add_argument("--base-url", default="http://api:8443")
+    kd.add_argument("--mock-url", default="http://mock-riot:8099")
+    kd.add_argument("--account")
+    kd.add_argument("--before", type=int, default=0)
+    kd.add_argument("--since", type=float, default=0.0)
     sy = commands.add_parser("sync", help="M5 match synchronization: status and the live-collection switch (operator only)")
     sy_commands = sy.add_subparsers(dest="sync_command", required=True)
     sy_commands.add_parser("status", help="Collection mode, queue and Riot budget (no key, no identifiers)")
@@ -443,6 +450,15 @@ def main(argv=None):
             if args.report:
                 args.report.write_text(text_, encoding="utf-8")
             print(text_)
+            return 0 if report["ok"] else 1
+        if args.command == "kill-drill":
+            from riftlab.server import killdrill
+            if config.riot_collection != "mock":
+                print("kill-drill runs only against the synthetic Riot service (collection mode mock)", file=sys.stderr)
+                return 2
+            report = (killdrill.start(database, args.base_url, args.mock_url) if args.phase == "start" else
+                      killdrill.finish(database, args.base_url, args.account, args.before, args.since, args.mock_url))
+            print(json.dumps(report, default=str))
             return 0 if report["ok"] else 1
         if args.command == "secrets-check":
             from riftlab.server.config import SECRET_NAMES

@@ -38,10 +38,20 @@ cp ~/backup-public-key.asc group-config/ && chmod 644 group-config/backup-public
 
 ```sh
 C="docker compose -p draftweaver-group -f compose.group.yml --env-file group.env --env-file group.ids.env"
-$C config --quiet && $C build && $C up -d
+$C config --quiet && $C build migrate && $C up -d   # one build: every service shares the image
 $C ps                                          # postgres, api, worker healthy; migrate exited 0
 curl -fsS http://127.0.0.1:8774/v1/ready       # {"status": "ready"}
 ```
+
+**Without building (optional).** If the owner sent you `draftweaver-group-images-<tag>-uid1000.tar.gz` and your
+user's `id -u` is 1000, skip `$C build migrate`:
+
+```sh
+sha256sum -c draftweaver-group-images-*.tar.gz.sha256 && docker load -i draftweaver-group-images-*.tar.gz
+$C config --quiet && $C up -d --no-build
+```
+
+(Whoever built the images made the archive with `./save-images.sh`. With another UID, build as above.)
 
 If `172.31.250.0/24` is already used on this host, change `GROUP_EDGE_SUBNET`, `GROUP_EDGE_GATEWAY` and
 `RIFTLAB_TRUSTED_PROXIES` in `group.env` together, then `$C up -d`.
@@ -97,7 +107,7 @@ $C --profile tools run --rm tools "riftlab-server sync deactivate-live"   # stop
 ```
 
 Updating: unpack the new package over this folder (your `group-secrets/`, `group-config/`, `group-backups/` and
-`group.ids.env` are not in the package and are kept), then `$C build && $C up -d`. Never run `$C down -v`: it deletes
+`group.ids.env` are not in the package and are kept), then `$C build migrate && $C up -d`. Never run `$C down -v`: it deletes
 the database.
 
 **As the host you can read the group's data and you hold the owner's Riot key.** Only host for a group that trusts

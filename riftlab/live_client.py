@@ -41,6 +41,10 @@ def riot_context():
     context.check_hostname = False  # Scoped to this context and the fixed loopback origin; chain is still required.
     context.verify_mode = ssl.CERT_REQUIRED
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    # Python 3.13 enables VERIFY_X509_STRICT by default; Riot's local certificates lack an Authority Key Identifier, so
+    # the strict RFC 5280 profile rejects every real client. Only that profile check is relaxed, for this context:
+    # the chain must still lead to Riot's root certificate.
+    context.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     return context
 
 

@@ -67,6 +67,10 @@ def test_tls_context_trusts_only_riot_game_ca_and_simulator_is_loopback_only(mon
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert [c["subject"][-2][0][1] for c in context.get_ca_certs()] == ["LoL Game Engineering Certificate Authority"]
     assert ssl.create_default_context().check_hostname  # global defaults untouched
+    # Riot's local certificates lack an Authority Key Identifier: only the strict X.509 profile is relaxed (found on
+    # the first real client, Python 3.13); chain verification against Riot's root stays required.
+    assert not context.verify_flags & getattr(ssl, "VERIFY_X509_STRICT", 0)
+    assert ssl.create_default_context().verify_flags & getattr(ssl, "VERIFY_X509_STRICT", 0) or not hasattr(ssl, "VERIFY_X509_STRICT")
     monkeypatch.setenv("RIFTLAB_LIVE_SIMULATOR", "http://example.com:2999")
     with pytest.raises(ValueError):
         LiveClient()
