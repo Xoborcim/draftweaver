@@ -13,6 +13,8 @@ IMPACT_METRICS = {
     "cs_per_minute": 2, "cs_at_10m": 20, "cs_at_15m": 30,
     "gold_diff_at_10m": 500, "gold_diff_at_15m": 750, "xp_diff_at_10m": 500, "xp_diff_at_15m": 750,
     "damage_per_minute": 300, "kill_participation": 0.25, "lead_conversion": 0.25, "time_dead_seconds": -120,
+    # Resource allocation (reported with and without the partner; not part of the composite score).
+    "gold_share": 0.05, "damage_share": 0.05,
 }
 # Use a single representative metric per family in the composite.
 IMPACT_SCORE_METRICS = ("deaths_per_10m", "cs_per_minute", "gold_diff_at_15m", "damage_per_minute",

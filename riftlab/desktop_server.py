@@ -32,6 +32,7 @@ from riftlab.derived import DerivedCache
 from riftlab.match_detail import PLATFORMS, match_detail, player_key
 from riftlab import profiles, workspace
 from riftlab.live_manager import LiveManager
+from riftlab.champ_select import LcuReader
 from riftlab.live_report import build_report
 
 
@@ -208,6 +209,7 @@ class PreferenceRequest(BaseModel):
 
 
 def create_desktop_app(settings, token, training_path, *, assets=None, state_dir=None, warm=False, live_client_factory=None,
+                       champ_select=None,
                        live_read_key=read_key):
     if not token or len(token) < 32:
         raise ValueError("Desktop backend requires a session secret.")
@@ -594,6 +596,13 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
     @app.get("/live/state")
     def live_state():
         return live.state()
+
+    lcu = champ_select or LcuReader()
+
+    @app.get("/live/champ-select")
+    def live_champ_select():
+        # Local only: reads this PC's League client; nothing here is sent to the group server.
+        return lcu.read()
 
     @app.get("/live/overlay")
     def live_overlay():

@@ -148,6 +148,54 @@ def _change(label, key, getter, better, rows):
             "state": ("improved" if improved else "declined") if real else "within_normal_variation"}
 
 
+# Resource efficiency (v1.0 A): what the player does with the resources they receive, compared with the players in
+# the same role in the same matches (their opponents and, in other games, other teams' players; never the owner).
+EFFICIENCY = (
+    ("gold_per_min", "Gold per minute", lambda r: r.get("gold_per_min")),
+    ("damage_per_1k_gold", "Champion damage per 1,000 gold", lambda r: r.get("damage_per_1k_gold")),
+    ("gold_share", "Share of team gold", lambda r: r.get("gold_share")),
+    ("damage_share", "Share of team champion damage", lambda r: r.get("damage_share")),
+    ("damage_to_gold_share", "Damage share ÷ gold share",
+     lambda r: r["damage_share"] / r["gold_share"] if r.get("damage_share") is not None and r.get("gold_share") else None),
+)
+EFFICIENCY_MIN_BASELINE = 30
+
+
+def _mean_interval(values):
+    if len(values) < 2:
+        return None
+    m, half = mean(values), _t975(len(values) - 1) * stdev(values) / sqrt(len(values))
+    return {"low": m - half, "high": m + half}
+
+
+def efficiency(summaries, *, role=None, queue=None):
+    """Own values over the recent window with a 95% t interval, next to the same-role players in the same matches.
+    'above'/'below' only when the interval excludes that baseline; otherwise 'typical'."""
+    window = _games(summaries, role, queue)[:WINDOW]
+    out = []
+    for key, label, getter in EFFICIENCY:
+        own, base = [], []
+        for s in window:
+            rows = s.get("contribution") or []
+            mine = next((r for r in rows if r.get("participant_id") == s.get("participant_id")), None)
+            if not mine or mine.get("role") is None:
+                continue
+            if (v := getter(mine)) is not None:
+                own.append(v)
+            base += [v for r in rows if r is not mine and r.get("role") == mine["role"] and (v := getter(r)) is not None]
+        interval = _mean_interval(own)
+        baseline = mean(base) if len(base) >= EFFICIENCY_MIN_BASELINE else None
+        state = ("insufficient" if len(own) < MIN_GAMES or interval is None or baseline is None else
+                 "above" if interval["low"] > baseline else "below" if interval["high"] < baseline else "typical")
+        out.append({"metric": key, "label": label, "n": len(own), "mean": mean(own) if own else None,
+                    "interval": interval, "baseline": baseline, "baseline_n": len(base), "state": state})
+    return {"games": len(window), "metrics": out,
+            "note": ("Compared with the players in your role in the same stored matches. A higher share of resources "
+                     "is not better in itself; damage per gold and damage share relative to gold share show what "
+                     "the resources turned into. Above or below is said only when the 95% interval of your recent "
+                     "average excludes the comparison average (at least 30 comparison rows, treated as fixed).")}
+
+
 def insights(summaries, *, role=None, queue=None):
     rows = _games(summaries, role, queue)
     window = rows[:WINDOW]
@@ -170,6 +218,7 @@ def insights(summaries, *, role=None, queue=None):
         "strengths": strengths,
         "patterns": patterns,
         "changes": [_change(label, key, getter, better, rows) for key, label, getter, better in METRICS],
+        "efficiency": efficiency(summaries, role=role, queue=queue),
         "method": ("Recurring = at least 10 measurable games and a 95% Wilson lower bound above one third. Changes "
                    "compare your last 10 games with the 20 before; 'likely real' only when the 95% Welch "
                    "t interval of the difference excludes zero."),

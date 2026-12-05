@@ -109,3 +109,39 @@ test("minimum sample and snapshot age", () => {
   assert.equal(draftMinimum(1000, 0.5), 30, "never below 30 games");
   assert.equal(snapshotAge([{ timestamp: 0 }, { timestamp: 86_400_000 }], 3 * 86_400_000).days, 2);
 });
+
+import { liveDraft } from "../riftlab/ui/draft-board.ts";
+
+test("live champion select fills the board without guessing enemy roles", () => {
+  const known = new Set(["Ahri", "LeeSin", "Jinx", "Thresh", "Yasuo", "Garen"]);
+  const live = { state: "active", side: "red", my_role: "MIDDLE", allies: { MIDDLE: "Ahri", JUNGLE: "LeeSin" },
+                 ally_unassigned: ["Garen"], enemies: { BOTTOM: "Jinx" }, enemy_unassigned: ["Thresh", "Newchamp"],
+                 bans: ["Yasuo", "Ahri", "Futurechamp"] };
+  const result = liveDraft(live, known);
+  assert.deepEqual(result.board, { blue: { BOTTOM: "Jinx" }, red: { MIDDLE: "Ahri", JUNGLE: "LeeSin" }, bans: ["Yasuo"] });
+  assert.equal(result.side, "red");
+  assert.equal(result.role, "MIDDLE");
+  assert.deepEqual(result.unassignedEnemies, ["Thresh"]);
+  // Unknown champions and ally picks without a role are kept out of suggestions; duplicates (Ahri as ban) are dropped.
+  assert.deepEqual(result.unavailable.sort(), ["Futurechamp", "Garen", "Newchamp"]);
+  assert.equal(liveDraft({ side: "?" }, known).side, null);
+});
+
+test("live board drives the engine: picked, banned and flex enemies are never suggested", () => {
+
+  const agg = aggregate(dataset, {});
+  const known = new Set(agg.picks.keys());
+  const [a, b, c, d] = [...known];
+  const live = liveDraft({ side: "blue", my_role: "MIDDLE", allies: { TOP: a }, enemies: {}, enemy_unassigned: [b], bans: [c, d] }, known);
+  const picks = recommend(agg, { role: "MIDDLE", side: "blue", minGames: 30, ...live.board, unassignedEnemies: live.unassignedEnemies,
+                                 extraUnavailable: live.unavailable });
+  assert.ok(picks.length > 0);
+  for (const champion of [a, b, c, d]) assert.ok(!picks.some(p => p.champion === champion), champion);
+});
+
+test("live board keeps the user's chosen side when the client does not report one", () => {
+  const result = liveDraft({ allies: { MIDDLE: "Ahri" }, enemies: { TOP: "Garen" } }, new Set(["Ahri", "Garen"]), "red");
+  assert.deepEqual(result.board.red, { MIDDLE: "Ahri" });
+  assert.deepEqual(result.board.blue, { TOP: "Garen" });
+  assert.equal(result.side, null);
+});

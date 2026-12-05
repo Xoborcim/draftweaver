@@ -79,6 +79,44 @@ export function DuoPage() {
   </div>;
 }
 
+/* With and without this partner (v1.0 I): each metric in shared games vs your matched games without them
+   (same queue and role, then champion/patch or date tiers). Resource shares are reported, never scored. */
+const LOWER_BETTER = new Set(["deaths_per_game", "deaths_per_10m", "early_deaths", "time_dead_seconds"]);
+const NEUTRAL = new Set(["gold_share", "damage_share"]);
+const RATE = new Set(["kill_participation", "lead_conversion", "deathless_first_10m", "gold_share", "damage_share"]);
+const fmt = (key: string, v: number | null | undefined) => v == null ? "—" : RATE.has(key) ? pct(v, 0) : key === "time_dead_seconds" ? `${Math.round(v)} s` : num(v, Math.abs(v) >= 100 ? 0 : 2);
+const diffText = (key: string, v: number) => RATE.has(key) ? signed(100 * v, 1) + "pp" : signed(v, Math.abs(v) >= 100 ? 0 : 2);
+
+function WithWithout({ p }: { p: Row }) {
+  const rows = Object.entries(p.impact ?? {}).filter(([, v]: [string, any]) => v.shared_matched_n > 0) as [string, Row][];
+  if (!rows.length) return null;
+  return <Panel title="With and without this partner" info="Your averages in shared games compared with your matched games without this partner (same queue and role; champion, patch or date when enough games exist). n is the number of shared games with a matched comparison. Small n: read as a hint, not a finding.">
+    <table className="data dense" data-testid="duo-with-without"><thead><tr><th>Metric</th><th>With</th><th>Without</th><th>Difference</th><th>n</th></tr></thead>
+      <tbody>{rows.map(([key, v]) => {
+        const d = v.difference, better = d == null || NEUTRAL.has(key) || d === 0 ? null : (d > 0) !== LOWER_BETTER.has(key);
+        return <tr key={key}><td>{nice(key)}</td><td>{fmt(key, v.shared_mean)}</td><td>{fmt(key, v.without_mean)}</td>
+          <td className={cls(v.shared_matched_n >= 5 && better === true && "pos", v.shared_matched_n >= 5 && better === false && "neg")}>{d == null ? "—" : diffText(key, d)}</td>
+          <td>{v.shared_matched_n}</td></tr>;
+      })}</tbody></table>
+  </Panel>;
+}
+
+function Resources({ p }: { p: Row }) {
+  const mine = p.impact ?? {}, theirs = p.coordination ?? {};
+  const line = (label: string, key: string) => {
+    const own = mine[key], partner = theirs["partner_" + key];
+    if (!own?.shared_observed_n && !partner?.n) return null;
+    const together = theirs["pair_" + key]?.mean ?? null;  // averaged per game over games where both shares are known
+    return <tr key={key}><td>{label}</td><td>{pct(own?.shared_mean, 0)}</td><td>{pct(partner?.mean, 0)}</td><td>{pct(together, 0)}</td><td>{pct(own?.without_mean, 0)}</td></tr>;
+  };
+  const body = [line("Gold", "gold_share"), line("Champion damage", "damage_share")].filter(Boolean);
+  if (!body.length) return null;
+  return <Panel title="Resources together" info="Share of your team's gold and champion damage in shared games: yours, your partner's, and the two together, next to your own share in matched games without this partner. Taking resources is not good or bad in itself; this shows how the two of you split them.">
+    <table className="data dense" data-testid="duo-resources"><thead><tr><th /><th>You</th><th>Partner</th><th>Together</th><th>You, without them</th></tr></thead>
+      <tbody>{body}</tbody></table>
+  </Panel>;
+}
+
 function PartnerDetail({ p, queue }: { p: Row; queue: string }) {
   const [open, setOpen] = useState<string | null>(null);
   const explanations: Row = {
@@ -105,6 +143,8 @@ function PartnerDetail({ p, queue }: { p: Row; queue: string }) {
         {open === key && <p className="fine">{explanations[key] || "No additional observations."}</p>}</div>)}</div>
       <p className="fine">Coverage {pct(p.rating.coverage, 0)} · components with missing evidence are excluded and the index is compared only within its coverage group.</p>
     </Panel>
+    <WithWithout p={p} />
+    <Resources p={p} />
     <Panel title="Champion pairing matrix" info="Rows: your champion. Columns: partner champion. Cells show games and adjusted win rate. Click a cell to open those matches.">
       {champions.mine.length ? <div className="matrix-scroll"><table className="matrix"><thead><tr><th />{champions.theirs.map(c => <th key={c}><ChampIcon name={c} size={24} /></th>)}</tr></thead>
         <tbody>{champions.mine.map(a => <tr key={a}><th><ChampIcon name={a} size={24} /></th>{champions.theirs.map(b => { const cell = pair(a, b);
@@ -242,8 +282,15 @@ function Explorer({ people, queue, days }: { people: Row[]; queue: string; days:
       {result.configurations.length ? <div className="configs">{result.configurations.map((c: Row, i: number) => <article key={i} className="config">
         <header><b>#{i + 1}</b><span className="score">{num(c.score, 0)}</span><small>coverage {pct(c.coverage, 0)} · sensitivity {num(c.sensitivity.low, 0)}–{num(c.sensitivity.high, 0)}</small></header>
         <div className="diagram">{ROLE_ORDER.map(role => { const a = c.assignment.find((x: Row) => x.role === role);
-          return <div key={role} className={"slot " + role.toLowerCase()}><RoleIcon role={role} size={16} /><b>{a?.riot_id?.split("#")[0] ?? "—"}</b><small>n={a?.games ?? 0}</small></div>; })}</div>
+          const tip = a ? [`${a.games} games as ${ROLES[role]}` + (a.role_share != null ? ` (${pct(a.role_share, 0)} of their games)` : ""),
+            a.win_rate ? `adjusted win rate ${pct(a.win_rate.value, 0)} (${pct(a.win_rate.low, 0)}–${pct(a.win_rate.high, 0)})` : null,
+            a.deaths?.value != null ? `${num(a.deaths.value, 1)} deaths per game` : null, a.cs_min?.value != null ? `${num(a.cs_min.value, 1)} CS/min` : null,
+            a.established === false ? "fewer than 10 games: limited evidence" : null].filter(Boolean).join(" · ") : undefined;
+          return <div key={role} className={cls("slot", role.toLowerCase(), a?.established === false && "limited")} title={tip}><RoleIcon role={role} size={16} /><b>{a?.riot_id?.split("#")[0] ?? "—"}</b>
+            <small>n={a?.games ?? 0}{a?.established === false ? " · limited" : ""}</small></div>; })}</div>
         <p className="fine">{Object.entries(c.components).map(([k, v]) => nice(k) + " " + num(v as number, 0)).join(" · ")}</p>
+        {c.least_evidence && <p className="fine" data-testid="team-evidence">Least evidence: {c.least_evidence.riot_id?.split("#")[0]} as {ROLES[c.least_evidence.role]} ({c.least_evidence.games} games)
+          {c.limited_roles ? ` · ${c.limited_roles} of 5 roles have fewer than 10 games` : " · every role has at least 10 games"}.</p>}
         {c.bench?.length > 0 && <p className="fine" data-testid="team-bench">Sitting out: {c.bench.map((r: string) => r.split("#")[0]).join(", ")}</p>}
         <p className="fine">Pair evidence: {c.role_pair_evidence.map((p: Row) => p.roles.map((r: string) => ROLES[r]).join("/") + " n=" + p.n).join(" · ") || "none"}</p></article>)}</div>
         : <Empty title="No supported configuration">Every role in an assignment needs at least three observed games for that account.</Empty>}</>}

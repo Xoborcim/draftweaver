@@ -104,6 +104,9 @@ def match_rows(view):
         row = {
             "participant_id": p["participant_id"], "team_id": p["team_id"], "role": p.get("role"), "won": p.get("won"),
             "gold_share": gold_share,
+            "gold_per_min": _per_min(p.get("gold"), duration),
+            "damage_per_1k_gold": (p["damage_to_champions"] * 1000 / p["gold"]
+                                   if p.get("damage_to_champions") is not None and p.get("gold") else None),
             "damage_share": shares[0], "kill_participation": p.get("kill_participation"),
             "cc_per_min": _per_min(p.get("time_ccing_s"), duration),
             "conversion": (sum(known) / gold_share) if known and gold_share else None,

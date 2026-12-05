@@ -37,3 +37,24 @@ export function InsightsPanel({ role, training, onSaved, compact }: { role?: str
     </>}
   </Panel>;
 }
+
+/* Resource efficiency (v1.0 A): what your resources turned into, next to the players in your role in the same
+   matches. "Above"/"below" only when the 95% interval of your average excludes their average. */
+const EFF_STATE: Row = { above: ["Above your role", "green"], below: ["Below your role", "red"], typical: ["Typical for your role", "soft"], insufficient: ["Not enough games", "soft"] };
+const SHARE = new Set(["gold_share", "damage_share"]);
+
+export function EfficiencyPanel({ role }: { role?: string }) {
+  const data = useData<Row>("/insights" + (role ? "?role=" + role : ""));
+  const e = data.data?.efficiency;
+  if (data.error || !e || !e.metrics?.length) return null;
+  const show = (key: string, v: number | null | undefined) => v == null ? "—" : SHARE.has(key) ? pct(v, 0) : num(v, key === "damage_to_gold_share" ? 2 : 0);
+  return <Panel title="Resource efficiency" info={e.note}>
+    <p className="fine">Your last {e.games} Summoner’s Rift games{role ? " in this role" : ""}, compared with the players in the same role in those matches.</p>
+    <table className="data dense" data-testid="efficiency"><thead><tr><th /><th>You</th><th>Role average</th><th /></tr></thead><tbody>
+      {e.metrics.map((m: Row) => <tr key={m.metric}><td>{m.label}</td>
+        <td title={m.interval ? `95% interval ${show(m.metric, m.interval.low)} – ${show(m.metric, m.interval.high)} (${m.n} games)` : `${m.n} games`}>{show(m.metric, m.mean)}</td>
+        <td title={`${m.baseline_n} player-games`}>{show(m.metric, m.baseline)}</td>
+        <td><span className={cls("badge", EFF_STATE[m.state][1])}>{EFF_STATE[m.state][0]}</span></td></tr>)}
+    </tbody></table>
+  </Panel>;
+}

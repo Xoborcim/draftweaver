@@ -1,3 +1,4 @@
+import pytest
 """Recurring weaknesses and change detection: no conclusions from small samples or noise."""
 
 import random
@@ -84,3 +85,45 @@ def test_server_insights_view_is_group_scoped(database):
     env.call("DELETE", f"/v1/groups/{env.group}/members/{next(m['id'] for m in members if m['username'] == 'erin')}")
     assert env.call("GET", f"/v1/groups/{env.group}/accounts/{env.owner}/views/insights", outsider).status_code in (401, 404)
     env.world.client.close()
+
+
+# ---------------------------------------------------------------------------------------------- resource efficiency
+def _efficient(i, rng, *, ratio=1.0):
+    """One game: the owner (participant 4, BOTTOM) and nine others; ``ratio`` scales the owner's damage per gold."""
+    rows = []
+    for pid in range(1, 11):
+        role = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")[(pid - 1) % 5]
+        gold = rng.gauss(12000 if role == "BOTTOM" else 9000, 800)
+        damage = gold * rng.gauss(2.0, .2) * (ratio if pid == 4 else 1.0)
+        rows.append({"participant_id": pid, "team_id": 100 if pid <= 5 else 200, "role": role,
+                     "gold_per_min": gold * 60 / 1800, "damage_per_1k_gold": damage * 1000 / gold,
+                     "gold_share": .25, "damage_share": .25})
+    return {**game(i), "participant_id": 4, "contribution": rows}
+
+
+def test_efficiency_is_compared_within_role_and_only_called_above_when_the_interval_clears_it():
+    rng = random.Random(3)
+    strong = insights.efficiency([_efficient(i, rng, ratio=1.4) for i in range(30)])
+    metric = {m["metric"]: m for m in strong["metrics"]}
+    dpg = metric["damage_per_1k_gold"]
+    assert dpg["state"] == "above" and dpg["interval"]["low"] > dpg["baseline"]
+    assert dpg["baseline_n"] == 30  # one other BOTTOM per game; the owner is never part of the baseline
+    typical = insights.efficiency([_efficient(i, random.Random(i), ratio=1.0) for i in range(30)])
+    assert {m["metric"]: m for m in typical["metrics"]}["damage_per_1k_gold"]["state"] == "typical"
+    few = insights.efficiency([_efficient(i, rng, ratio=1.4) for i in range(5)])
+    assert all(m["state"] == "insufficient" for m in few["metrics"])
+    assert "efficiency" in insights.insights([_efficient(i, rng) for i in range(3)])
+
+
+def test_efficiency_fields_come_from_the_real_match_rows():
+    """The efficiency metrics read fields that contribution.match_rows actually produces (not test-only fields)."""
+    from riftlab.contribution import match_rows
+    players = [{"participant_id": pid, "team_id": 100 if pid <= 5 else 200, "role": ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")[(pid - 1) % 5],
+                "gold": 9000 + pid * 100, "damage_to_champions": 15000 + pid * 500, "deaths": 3} for pid in range(1, 11)]
+    rows = match_rows({"match": {"queue_id": 420, "duration_s": 1800}, "participants": players})
+    assert len(rows) == 10
+    row = rows[0]
+    assert row["gold_per_min"] == pytest.approx(9100 * 60 / 1800)
+    assert row["damage_per_1k_gold"] == pytest.approx(15500 * 1000 / 9100)
+    for key, _, value in insights.EFFICIENCY:
+        assert value(row) is not None, key

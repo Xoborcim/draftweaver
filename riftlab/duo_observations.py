@@ -66,6 +66,7 @@ def observations(db, game):
     }
     detail = raw_payload(db, match_id, "detail")
     raw_player = next(player for player in detail["info"]["participants"] if player["participantId"] == own_id)
+    metrics.update(team_shares(detail, game["team_id"], own_id))
     dead_time = raw_player.get("totalTimeSpentDead")
     metrics["time_dead_seconds"] = dead_time if type(dead_time) is int and 0 <= dead_time <= (duration or 0) else None
     timeline = raw_payload(db, match_id, "timeline")
@@ -92,6 +93,19 @@ def observations(db, game):
                 if checkpoint["team_gold_difference"] > 0:
                     metrics["lead_conversion"] = game["won"]
     return metrics, (roster, own_team, team_kills, snapshots, stamps, events, observed_until)
+
+
+def team_shares(detail, team_id, participant_id, prefix=""):
+    """Share of the team's gold and champion damage (resource allocation). Unknown if any teammate's value is
+    missing or the team total is zero (never treated as zero)."""
+    team = [p for p in detail["info"]["participants"] if p.get("teamId") == team_id]
+    out = {}
+    for key, field in (("gold_share", "goldEarned"), ("damage_share", "totalDamageDealtToChampions")):
+        values = [p.get(field) for p in team]
+        own = next((p.get(field) for p in team if p.get("participantId") == participant_id), None)
+        ok = team and all(type(v) is int and v >= 0 for v in values) and type(own) is int and sum(values) > 0
+        out[prefix + key] = own / sum(values) if ok else None
+    return out
 
 
 def coordination(game, partner, timeline):

@@ -1,14 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChampIcon, RoleIcon, champLabel } from "../assets";
-import { Empty, Panel, Row, cls, int } from "../core";
+import { Empty, Panel, Row, api, cls, int } from "../core";
 import { useCrumbs } from "../router";
 // The recovered Draftweaver engine, vendored byte-for-byte (see draft/PROVENANCE.md).
 // @ts-ignore: plain ES module without types
 import { aggregate, recommend, recommendBans, validateDataset } from "../../draft/engine.js";
-import { Board, EMPTY_BOARD as EMPTY, MAX_BANS, REGION_NAMES, Side, draftMinimum, setBan as banAt, setPick as pickAt, snapshotAge, takenChampions } from "../draft-board";
+import { Board, EMPTY_BOARD as EMPTY, MAX_BANS, REGION_NAMES, Side, draftMinimum, liveDraft, setBan as banAt, setPick as pickAt, snapshotAge, takenChampions } from "../draft-board";
 
-/* Draft Buddy (v1.0 K): manual draft planning only. The user enters picks and bans by hand; nothing is read from
-   the League client. Recommendations come from the bundled 25,000-match snapshot (one patch, anonymous matches),
+/* Draft Buddy (v1.0 K): draft planning. The user enters picks and bans by hand, or turns on "Follow champion select"
+   to have this PC's League client fill the board (local only; Riot confirmed this use to the owner). Recommendations come from the bundled 25,000-match snapshot (one patch, anonymous matches),
    checked against its recorded SHA-256 in the main process before use. */
 
 const ROLES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"] as const;
@@ -45,18 +45,48 @@ function DraftPlanner({ dataset }: { dataset: Row }) {
   const [cohort, setCohort] = useState("all");
   const [board, setBoard] = useState<Board>(EMPTY);
   const [minRate, setMinRate] = useState(0.5);
+  const [follow, setFollow] = useState(false);
+  const [live, setLive] = useState<Row | null>(null);
   const meta = dataset.meta, patch = dataset.matches[0]?.patch;
   const age = useMemo(() => snapshotAge(dataset.matches), [dataset]);
   const agg = useMemo(() => aggregate(dataset, { queue: queue || undefined, cohort }), [dataset, queue, cohort]);
   const champions = useMemo(() => [...agg.picks.keys()].sort((a: string, b: string) => champLabel(a).localeCompare(champLabel(b))), [agg]);
   const taken = takenChampions(board);
+  const known = useMemo(() => new Set<string>(aggregate(dataset, {}).picks.keys()), [dataset]);
+  useEffect(() => {
+    if (!follow) { setLive(null); return; }
+    let stopped = false, busy = false;
+    const tick = () => {
+      if (busy) return;  // one request at a time, so an older answer can never land after a newer one
+      busy = true;
+      api("/live/champ-select").then(
+        (r: Row) => { if (!stopped) setLive(r); },
+        () => { if (!stopped) setLive({ state: "error", message: "Draftweaver's local service did not answer." }); })
+        .finally(() => { busy = false; });
+    };
+    tick();
+    const id = setInterval(tick, 2000);
+    return () => { stopped = true; clearInterval(id); };
+  }, [follow]);
+  // Only the draft itself (not the phase or timer) decides when the board is replaced, so a manual edit stays until
+  // the client's draft actually changes.
+  const liveKey = live?.state === "active" ? JSON.stringify([live.side, live.my_role, live.allies, live.ally_unassigned,
+    live.enemies, live.enemy_unassigned, live.bans]) : "";
+  const fromClient = useMemo(() => liveKey ? liveDraft(live!, known, side) : null, [liveKey, known]);
+  useEffect(() => {
+    if (!fromClient) return;
+    setBoard(fromClient.board);
+    if (fromClient.side) setSide(fromClient.side);
+    if (fromClient.role) setRole(fromClient.role);
+  }, [fromClient]);
+  const flexEnemies = fromClient?.unassignedEnemies ?? [], unavailable = fromClient?.unavailable ?? [];
   // A champion must appear in this role in at least minRate% of the selected matches (the original Draftweaver
   // default, 0.5%), so rare off-role picks with a lucky handful of games do not top the list.
   const minGames = draftMinimum(agg.total, minRate);
-  const picks = useMemo(() => recommend(agg, { role, side, weights, minGames, blue: board.blue, red: board.red, bans: board.bans }).slice(0, 12),
-    [agg, role, side, weights, minGames, board]);
-  const bans = useMemo(() => recommendBans(agg, { side, minGames, blue: board.blue, red: board.red, bans: board.bans }).slice(0, 6),
-    [agg, side, minGames, board]);
+  const picks = useMemo(() => recommend(agg, { role, side, weights, minGames, blue: board.blue, red: board.red, bans: board.bans,
+    unassignedEnemies: flexEnemies, extraUnavailable: unavailable }).slice(0, 12), [agg, role, side, weights, minGames, board, fromClient]);
+  const bans = useMemo(() => recommendBans(agg, { side, minGames, blue: board.blue, red: board.red, bans: board.bans,
+    extraUnavailable: [...flexEnemies, ...unavailable] }).slice(0, 6), [agg, side, minGames, board, fromClient]);
   const setPick = (team: Side, r: string, value: string) => setBoard(b => pickAt(b, team, r, value));
   const setBan = (i: number, value: string) => setBoard(b => banAt(b, i, value));
 
@@ -67,8 +97,8 @@ function DraftPlanner({ dataset }: { dataset: Row }) {
         newest {age.days} days old. Champion changes since patch {patch} are not reflected; use these figures as a starting point, not as current balance.</span>
     </div>
     <div className="review-banner" role="note" data-testid="draft-live-gate">
-      <strong>Manual planning</strong>
-      <span>You enter picks and bans yourself. Reading champion select from the League client is turned off until Riot's policy on live draft recommendations is confirmed.</span>
+      <label className="toggle"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} data-testid="draft-follow" /> <strong>Follow champion select</strong></label>
+      <span data-testid="draft-live-status">{liveStatus(follow, live, flexEnemies.length)}</span>
     </div>
 
     <Panel title="Settings">
@@ -141,6 +171,16 @@ function ChampionInput({ value, onChange, champions, taken, testid }: { value: s
   return <input className="draft-input" list="draft-champions" value={text} placeholder="Champion" data-testid={testid}
     onChange={e => { setText(e.target.value); if (champions.includes(e.target.value) && !taken.has(e.target.value)) onChange(e.target.value); }}
     onBlur={e => commit(e.target.value)} onKeyDown={e => { if (e.key === "Enter") commit((e.target as HTMLInputElement).value); }} />;
+}
+
+function liveStatus(follow: boolean, live: Row | null, flex: number): string {
+  if (!follow) return "Off: you enter picks and bans yourself. Turn it on to fill the board from the League client on this PC (read locally, never uploaded).";
+  if (!live) return "Looking for the League client…";
+  if (live.state === "not_running") return "The League client is not running on this PC (or its folder is not the default; set RIFTLAB_LEAGUE_DIR).";
+  if (live.state === "no_champ_select") return "Waiting for champion select.";
+  if (live.state === "error") return String(live.message ?? "The League client could not be read.");
+  return `Following champion select${live.phase ? ` (${String(live.phase).toLowerCase().replaceAll("_", " ")})` : ""}. The board follows the client (checked every 2 seconds; your own edits last until the next pick or ban); enemy picks`
+    + (flex ? ` without a known role (${flex}) are treated as possible flex picks.` : " fill their roles as the client reports them.");
 }
 
 const signed = (v: number) => (v > 0 ? "+" : "") + v.toFixed(1);

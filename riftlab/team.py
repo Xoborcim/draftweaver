@@ -13,9 +13,11 @@ from riftlab.exports import raw_payload
 from riftlab.identity import intentionally_hidden
 from riftlab.report import eligible
 from riftlab.identity import spreadsheet_text
+from riftlab.role_profiles import MIN_GAMES as ROLE_PROFILE_MIN_GAMES
 
 
 ROLES = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+ROLE_MIN_GAMES = ROLE_PROFILE_MIN_GAMES  # a role with fewer games is shown as limited evidence
 WEIGHTS = {"role_performance": 35, "champion_proficiency": 25, "observed_teammate_compatibility": 20,
            "consistency": 10, "role_preference": 10}
 
@@ -361,10 +363,19 @@ def explore(archive, member_ids, *, queue=440, days=None, weights=None):
         role_weight = weights["role_performance"] if "role_performance" in active else 0
         role_low = mean(row["adjusted_win_rate"]["low"] for row in chosen)*100
         role_high = mean(row["adjusted_win_rate"]["high"] for row in chosen)*100
-        candidates.append({"assignment": [{"riot_id": catalog[token]["riot_id"], "role": role,
-                                           "games": profiles[token][role]["games"],
-                                           "win_rate": profiles[token][role]["adjusted_win_rate"]}
-                                          for token, role in pairing.items()],
+        slots = [{"riot_id": catalog[token]["riot_id"], "role": role, "games": profiles[token][role]["games"],
+                  "win_rate": profiles[token][role]["adjusted_win_rate"],
+                  # Role-profile evidence (same thresholds as Analytics > Roles): established roles have at least
+                  # MIN_GAMES games; share is how much of this player's observed play the role is.
+                  "established": profiles[token][role]["games"] >= ROLE_MIN_GAMES,
+                  "role_share": profiles[token][role]["games"] / len(games[token]) if games[token] else None,
+                  "deaths": profiles[token][role]["deaths"], "cs_min": profiles[token][role]["cs_min"]}
+                 for token, role in pairing.items()]
+        weakest = min(slots, key=lambda slot: (slot["games"], slot["role"]))
+        candidates.append({"assignment": slots,
+                           "least_evidence": {"riot_id": weakest["riot_id"], "role": weakest["role"],
+                                              "games": weakest["games"], "established": weakest["established"]},
+                           "limited_roles": sum(not slot["established"] for slot in slots),
                            "score": sum(parts[key]*weights[key] for key in active)/available, "components": parts,
                            "coverage": available/sum(weights.values()), "coverage_group": sorted(active),
                            "sensitivity": {"low": role_low*role_weight/available,

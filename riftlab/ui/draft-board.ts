@@ -41,3 +41,29 @@ export function snapshotAge(matches: { timestamp: number }[], now = Date.now()) 
   const newest = matches.reduce((max, m) => Math.max(max, m.timestamp), 0);
   return { newest, days: Math.floor((now - newest) / 86_400_000) };
 }
+
+export type LiveDraft = { board: Board; side: Side | null; role: string | null; unassignedEnemies: string[]; unavailable: string[] };
+
+/** Board from the local client's champion select (/live/champ-select, state "active"). Only champions the dataset
+    knows go on the board; any other pick or ban (for example a champion newer than the snapshot) is still kept out of
+    the suggestions through `unavailable`. Enemy picks without a known role go to `unassignedEnemies`, which the
+    engine treats as possible flex picks instead of guessing their lane. */
+export function liveDraft(live: Record<string, any>, known: Set<string>, fallbackSide: Side = "blue"): LiveDraft {
+  const side: Side | null = live.side === "blue" || live.side === "red" ? live.side : null;
+  const mine: Side = side ?? fallbackSide, theirs: Side = mine === "blue" ? "red" : "blue";
+  const board: Board = { blue: {}, red: {}, bans: [] };
+  const unavailable: string[] = [];
+  const seen = new Set<string>();
+  const place = (champion: unknown, put: (c: string) => void) => {
+    if (typeof champion !== "string" || !champion || seen.has(champion)) return;
+    seen.add(champion);
+    known.has(champion) ? put(champion) : unavailable.push(champion);
+  };
+  for (const [role, champion] of Object.entries(live.allies ?? {})) place(champion, c => { board[mine][role] = c; });
+  for (const [role, champion] of Object.entries(live.enemies ?? {})) place(champion, c => { board[theirs][role] = c; });
+  for (const champion of live.bans ?? []) place(champion, c => { if (board.bans.length < MAX_BANS) board.bans.push(c); });
+  for (const champion of live.ally_unassigned ?? []) place(champion, c => { unavailable.push(c); });
+  const unassignedEnemies: string[] = [];
+  for (const champion of live.enemy_unassigned ?? []) place(champion, c => { unassignedEnemies.push(c); });
+  return { board, side, role: typeof live.my_role === "string" ? live.my_role : null, unassignedEnemies, unavailable };
+}

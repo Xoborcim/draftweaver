@@ -105,6 +105,19 @@ def _timeline(detail, rng):
             "type": "CHAMPION_KILL", "timestamp": (2 + count * 4) * 60_000 - 5_000, "victimId": victim,
             "killerId": 6 if victim <= 5 else 1, "assistingParticipantIds": [],
             "position": {"x": rng.randint(1000, 13000), "y": rng.randint(1000, 13000)}})
+    # A few objectives, deterministic (no rng draws, so every other synthetic value stays the same).
+    winner = 100 if next(p for p in players if p["participantId"] == 1)["win"] else 200
+    loser = 300 - winner
+    first_of = {100: 1, 200: 6}
+    for minute, event in ((6, {"type": "ELITE_MONSTER_KILL", "monsterType": "DRAGON", "monsterSubType": "FIRE_DRAGON",
+                               "killerTeamId": winner, "killerId": first_of[winner] + 1, "assistingParticipantIds": [first_of[winner]]}),
+                          (11, {"type": "BUILDING_KILL", "buildingType": "TOWER_BUILDING", "towerType": "OUTER_TURRET",
+                                "laneType": "MID_LANE", "teamId": loser, "killerId": first_of[winner] + 2, "assistingParticipantIds": []}),
+                          (14, {"type": "ELITE_MONSTER_KILL", "monsterType": "HORDE", "killerTeamId": loser,
+                                "killerId": first_of[loser] + 1, "assistingParticipantIds": []})):
+        if minute < len(frames):
+            frames[minute]["events"].append({**event, "timestamp": minute * 60_000 - 20_000,
+                                             "position": {"x": 7400, "y": 7400}})
     return {"metadata": detail["metadata"], "info": {"frameInterval": 60_000, "frames": frames}}
 
 

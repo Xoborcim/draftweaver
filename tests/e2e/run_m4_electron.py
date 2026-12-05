@@ -171,7 +171,8 @@ def electron(out: Path, steps: list, userdata: Path, facts: dict, handlers: dict
     plan.write_text(json.dumps({"directory": str(out), "steps": steps}), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k not in ("RIOT_API_KEY", "ELECTRON_RUN_AS_NODE")}
     env.update({"RIFTLAB_TEST_MODE": "1", "RIFTLAB_E2E_PLAN": str(plan), "RIFTLAB_USER_DATA": str(userdata),
-                "RIFTLAB_DATABASE": facts["archive"], "RIFTLAB_CONFIG": facts["config"]})
+                "RIFTLAB_DATABASE": facts["archive"], "RIFTLAB_CONFIG": facts["config"],
+                "RIFTLAB_LEAGUE_DIR": str(Path(userdata) / "no-league-client")})  # never read a real League client
     if pin:
         env["RIFTLAB_TEST_TRUSTED_CERT"] = pin
     started = time.monotonic()
@@ -440,6 +441,13 @@ def phase_invitation(base: Path, server: Server, facts: dict, alias_url: str):
     return report
 
 
+def timeline_match(match_id: str) -> str:
+    """The nearest synthetic match at or before ``match_id`` that has a timeline (fixtures skip every sixth)."""
+    prefix, number = match_id.rsplit("_", 1)
+    value = int(number) - (1 if int(number) % 6 == 0 else 0)
+    return f"{prefix}_{value:0{len(number)}d}"
+
+
 def phase_v1(base: Path, server: Server, facts: dict):
     """v1.0 screens in the real window: Community, member profile, Overview with insights, Training, Data Sync,
     post-game review; at two representative window sizes."""
@@ -465,6 +473,14 @@ def phase_v1(base: Path, server: Server, facts: dict):
               {"do": "text", "name": "contribution:basis", "selector": "[data-testid=contribution-basis]"},
               {"do": "dom", "name": "contribution:rows", "code": "document.querySelectorAll('[data-testid=contribution-table] tbody tr').length"},
               {"do": "screenshot", "file": "contribution.png", "settle": 400},
+              # Every sixth synthetic match has no timeline (deliberately); objectives need one.
+              {"do": "route", "path": "/match/" + timeline_match(facts["match"]), "waitFor": "[data-testid=objective-list]", "timeout": 60000},
+              {"do": "waitFor", "name": "objectives:list", "selector": "[data-testid=objective-list]", "timeout": 20000},
+              {"do": "text", "name": "objectives:summary", "selector": "[data-testid=objective-summary]"},
+              {"do": "dom", "name": "objectives:rows", "code": "document.querySelectorAll('[data-testid=objective-list] li').length"},
+              {"do": "route", "path": "/overview", "waitFor": "[data-testid=efficiency]", "timeout": 60000},
+              {"do": "dom", "name": "efficiency:rows", "code": "document.querySelectorAll('[data-testid=efficiency] tbody tr').length"},
+              {"do": "screenshot", "file": "efficiency.png", "settle": 400},
               {"do": "route", "path": "/analytics/roles", "waitFor": "[data-testid=role-profiles]", "timeout": 60000},
               {"do": "dom", "name": "roles:cards", "code": "document.querySelectorAll('.role-card').length"}]
     # Draft Buddy: bundled dataset verified and loaded, manual entry, suggestions update, compliance gate shown.
@@ -476,7 +492,10 @@ def phase_v1(base: Path, server: Server, facts: dict):
               {"do": "wait", "ms": 1500},
               {"do": "dom", "name": "draft:picks", "code": "[...document.querySelectorAll('[data-testid=draft-picks] tbody tr')].map(r => r.innerText.split('\t')[0].trim()).slice(0, 12)"},
               {"do": "dom", "name": "draft:bans", "code": "[...document.querySelectorAll('[data-testid=draft-bans-suggested] li')].map(l => l.innerText)"},
-              {"do": "screenshot", "file": "draft-planned.png", "settle": 400}]
+              {"do": "screenshot", "file": "draft-planned.png", "settle": 400},
+              {"do": "click", "name": "draft:follow", "selector": "[data-testid=draft-follow]"},
+              {"do": "wait", "ms": 2500},
+              {"do": "text", "name": "draft:live-status", "selector": "[data-testid=draft-live-status]"}]
     report = electron(out, steps, userdata, facts)
     report["secrets"] = scan_secrets(userdata, facts)  # the app's data; out/ holds the harness plan (synthetic password)
     return report

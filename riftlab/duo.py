@@ -4,7 +4,7 @@ from math import isfinite
 from statistics import mean
 import time
 
-from riftlab.duo_observations import coordination, observations, personal_games
+from riftlab.duo_observations import coordination, observations, personal_games, team_shares
 from riftlab.duo_statistics import (
     COMPONENT_WEIGHTS, MODEL_VERSION, consistency_metrics, control_matches, impact_metrics, score_components,
     score_rating, shared_results,
@@ -186,7 +186,11 @@ def analyze(archive, filters=None):
             names = {player["participantId"]: visible_riot_id(player) for player in payload["info"]["participants"]}
         for token, partner in shared_by_match[match_id]:
             partner["archived_riot_id"] = names.get(partner["partner_participant_id"])
-            joint[token][match_id] = coordination(game, partner, timeline)
+            shares = team_shares(payload, game["team_id"], partner["partner_participant_id"], "partner_")
+            for key in ("gold_share", "damage_share"):  # combined per game, so both halves cover the same games
+                own, theirs = metrics[match_id].get(key), shares["partner_" + key]
+                shares["pair_" + key] = own + theirs if own is not None and theirs is not None else None
+            joint[token][match_id] = {**coordination(game, partner, timeline), **shares}
     partners = [
         measure_partner(token, catalog[token], shared, recorded[token], controls, metrics, joint, filters)
         for (token, _), (shared, controls) in cohorts.items()

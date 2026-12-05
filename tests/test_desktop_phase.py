@@ -122,6 +122,9 @@ def test_supported_team_configurations_rank_evidence_and_observed_groups(archive
     assert best["components"]["role_performance"] is not None
     assert best["components"]["role_preference"] is None
     assert best["sensitivity"]["low"] <= best["score"] <= best["sensitivity"]["high"]
+    # Role-profile evidence: three games per role is below the established threshold, and it is said so.
+    assert all(slot["games"] == 3 and slot["established"] is False and slot["role_share"] == 1 for slot in best["assignment"])
+    assert best["limited_roles"] == 5 and best["least_evidence"]["games"] == 3
     assert any(len(group["members"])==5 and group["games"]==3 for group in group_analysis(archive))
     set_roles(archive, "self", ["TOP"], [])
     assert explore(archive, tokens)["allowed_by_role_preferences"] == 24

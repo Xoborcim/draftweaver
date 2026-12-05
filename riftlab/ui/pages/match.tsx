@@ -9,6 +9,7 @@ import {
 import { evaluateGoals, goalsFor } from "../../desktop/goals";
 import { Replay, MiniDeathMap, eventText } from "../map";
 import { Link, routes, useCrumbs, useRouter } from "../router";
+import { objectiveStory } from "../objectives";
 
 type Tab = "overview" | "scoreboard" | "timeline" | "build" | "laning" | "coaching" | "map";
 const TABS: [Tab, string][] = [["overview", "Overview"], ["scoreboard", "Scoreboard"], ["timeline", "Timeline"], ["build", "Build"],
@@ -89,6 +90,24 @@ function teamGoldSeries(view: Row) {
   return view.timeline.team_gold.map((row: Row) => ({ t: row.t, v: row.diff * sign }));
 }
 
+function ObjectivesPanel({ view }: { view: Row }) {
+  const { setParams } = useRouter();
+  const story = useMemo(() => objectiveStory(view), [view]);
+  if (!story.available || !story.rows.length) return null;
+  const p = story.participation;
+  return <Panel title="Objectives" className="objectives-panel" info="Epic monsters and structures in order, from the match timeline. A name in bold means you were involved (final blow or assist). Click a row to open the map timeline at that moment.">
+    <p className="fine" data-testid="objective-summary">Your team {story.counts.own.monsters} monsters, {story.counts.own.structures} structures ·
+      enemy {story.counts.enemy.monsters}, {story.counts.enemy.structures}
+      {p && p.of > 0 ? ` · you were involved in ${p.present} of your team's ${p.of} monsters` : ""}
+      {story.firsts.drake != null ? ` · first drake: ${story.firsts.drake ? "yours" : "enemy"}` : ""}
+      {story.firsts.tower != null ? ` · first tower: ${story.firsts.tower ? "yours" : "enemy"}` : ""}.</p>
+    <ol className="objective-list" data-testid="objective-list">{story.rows.map((r, i) =>
+      <li key={i} className={cls(r.own ? "own" : "enemy", r.kind)} onClick={() => setParams({ tab: "map", t: r.t })} title="Open the map timeline here"
+        tabIndex={0} role="button" onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setParams({ tab: "map", t: r.t }); } }}>
+        <time>{clock(r.t)}</time><span>{r.self_involved ? <b>{r.name}</b> : r.name}{r.count > 1 ? ` ×${r.count}` : ""}</span><small>{r.own ? "Your team" : "Enemy"}</small></li>)}</ol>
+  </Panel>;
+}
+
 function objectivesOf(team?: Row) {
   const o = team?.objectives ?? {};
   return [["Towers", o.tower], ["Dragons", o.dragon], ["Barons", o.baron], ["Heralds", o.riftHerald], ["Grubs", o.horde], ["Atakhan", o.atakhan], ["Inhibitors", o.inhibitor]]
@@ -150,6 +169,7 @@ function Overview({ view, meta }: { view: Row; meta?: Row }) {
           {team.bans?.length > 0 && <div className="bans"><small>Bans</small>{team.bans.map((ban: number) => <ChampIcon key={ban} id={ban} name={meta?.champions?.[ban]?.id} version={view.match.game_version} size={20} />)}</div>}
         </div>)}
       </Panel>}
+      <ObjectivesPanel view={view} />
       <Panel title="Training goals" info="Each goal is evaluated for this single game. Block targets apply when the match counted toward a training block; otherwise the current goal version for this role is used.">
         {goals.goals.length ? <><p className="fine">{goals.block ? "Training block · " + goals.block.name : "Current " + (ROLES[self?.role] ?? "") + " targets"}</p>
           <ul className="goal-list" data-testid="match-goals">{goals.goals.map((g: Row) => <li key={g.goal} className={g.passed == null ? "na" : g.passed ? "ok" : "miss"}>

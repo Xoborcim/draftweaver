@@ -25,7 +25,8 @@ COORDINATION_COLUMNS = (
     "shared_kill_participation", "shared_engagements", "reciprocal_assists", "assisted_partner_kills",
     "partner_assisted_kills", "observable_team_kills", "excess_joint_participation", "team_kill_assist_coverage",
     "recorded_joint_objectives", "objectives_with_observed_participants", "shared_lead_conversion",
-    "combined_bot_gold_at_15m", "combined_bot_gold_advantage_at_15m",
+    "combined_bot_gold_at_15m", "combined_bot_gold_advantage_at_15m", "partner_gold_share", "partner_damage_share",
+    "pair_gold_share", "pair_damage_share",
 )
 
 

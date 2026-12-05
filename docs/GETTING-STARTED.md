@@ -31,8 +31,10 @@ match data from the group server over Tailscale. You do not need a Riot API key.
 * **Overview**: recent form, goals and what to work on.
 * **Match history**: every stored game with a full breakdown, including team contribution.
 * **Community** and member profiles: the group's members and their stored games.
-* **Labs**: Duo Lab, Team Lab (pick who is available tonight) and Draft Buddy (planning only, not during
-  champion select).
+* **Labs**: Duo Lab, Team Lab (pick who is available tonight) and Draft Buddy. In Draft Buddy, tick **Follow
+  champion select** and the board fills itself from the League client on your PC during champ select (read on your
+  PC only, never uploaded). If League is not in `C:\Riot Games\League of Legends`, set the environment variable
+  `RIFTLAB_LEAGUE_DIR` to its folder.
 
 ## Updating
 

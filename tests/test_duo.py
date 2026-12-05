@@ -25,7 +25,7 @@ def game(archive, number, allies=(), foes=(), *, queue=420, won=True, role="BOTT
     payload = detail(match_id, queue=queue, gameDuration=1600)
     participants = payload["info"]["participants"]
     participants[0].update(teamPosition=role, championName=champion, win=won, kills=2, deaths=deaths,
-                           assists=1, neutralMinionsKilled=8, totalDamageDealtToChampions=12500,
+                           assists=1, neutralMinionsKilled=8, totalDamageDealtToChampions=12500, goldEarned=11000,
                            totalTimeSpentDead=25)
     for idx in range(2, 11):
         choices, offset = (allies, 2) if idx <= 5 else (foes, 6)
@@ -36,7 +36,7 @@ def game(archive, number, allies=(), foes=(), *, queue=420, won=True, role="BOTT
             "teamPosition": roles[(idx - 1) % 5], "championName": "Lulu" if puuid == PARTNER else "Ashe",
             "kills": 2 if idx == 2 else 0, "riotIdGameName": alias if puuid == PARTNER else "Fixture",
             "riotIdTagline": "NA1", "isHidden": puuid == HIDDEN, "win": won if idx <= 5 else not won,
-            "deaths": 2 if idx <= 5 else 4,
+            "deaths": 2 if idx <= 5 else 4, "goldEarned": 9000 + 100 * idx, "totalDamageDealtToChampions": 8000 + 500 * idx,
         })
     payload["metadata"]["participants"] = [player["puuid"] for player in participants]
     if not archive.db.execute("SELECT 1 FROM matches WHERE match_id=?", (match_id,)).fetchone():
@@ -224,3 +224,31 @@ def test_duo_cli_exports_privatized_and_snapshots(archive, directory, capsys, mo
     assert rankings[0]["partner"] == person and "riot_id" not in rankings[0]
     assert all("=Visible" not in file.read_text(encoding="utf-8") for file in path.iterdir())
     assert all(hidden not in file.read_text(encoding="utf-8") for file in path.iterdir())
+
+
+def test_resource_shares_are_exact_and_unknown_when_any_teammate_is_missing():
+    from riftlab.duo_observations import team_shares
+    players = [{"participantId": i, "teamId": 100, "goldEarned": g, "totalDamageDealtToChampions": d}
+               for i, g, d in ((1, 12000, 20000), (2, 8000, 5000), (3, 10000, 10000), (4, 10000, 10000), (5, 10000, 5000))]
+    players += [{"participantId": 6, "teamId": 200, "goldEarned": 99999, "totalDamageDealtToChampions": 99999}]
+    detail = {"info": {"participants": players}}
+    assert team_shares(detail, 100, 1) == {"gold_share": 0.24, "damage_share": 0.4}
+    assert team_shares(detail, 100, 2, "partner_") == {"partner_gold_share": 0.16, "partner_damage_share": 0.1}
+    players[3]["goldEarned"] = None   # one teammate unknown: the share is unknown, not computed from four players
+    assert team_shares(detail, 100, 1)["gold_share"] is None and team_shares(detail, 100, 1)["damage_share"] == 0.4
+
+
+def test_resource_shares_are_reported_with_and_without_the_partner(archive):
+    resolve(archive)
+    for index in (1, 2, 3):
+        game(archive, index, (PARTNER,))
+    for index in (4, 5, 6):
+        game(archive, index)
+    discover_teammates(archive)
+    solo = next(r for r in analyze(archive, DuoFilters(min_games=1))["partners"] if r["partner_id"] == token(archive, PARTNER))
+    assert {"gold_share", "damage_share"} <= set(solo["impact"])
+    assert "gold_share" not in str(solo["rating"])   # resource allocation is reported, never scored
+    # "Together" is averaged per game over the same games for both players, never a sum of two separate averages.
+    coord = solo["coordination"]
+    assert coord["pair_gold_share"]["n"] == coord["partner_gold_share"]["n"] == 3
+    assert 0 < coord["pair_gold_share"]["mean"] <= 1

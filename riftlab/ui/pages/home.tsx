@@ -9,7 +9,7 @@ import { DeathMap } from "../map";
 import { Link, routes, useCrumbs, useRouter } from "../router";
 import { MatchRow } from "./matches";
 import { chooseExport } from "./labs";
-import { InsightsPanel } from "../insights";
+import { EfficiencyPanel, InsightsPanel } from "../insights";
 import { RoleProfiles } from "../roles";
 
 /* --------------------------------------------------------------------------------------------- overview */
@@ -50,6 +50,7 @@ export function OverviewPage({ filters }: { filters: GlobalFilters }) {
         </Panel>
       </div><div className="col side">
         <InsightsPanel compact />
+        <EfficiencyPanel />
         <Panel title="Top champions" actions={<Link to="/champions">All →</Link>}>
           <div className="champ-list">{a.champions.slice(0, 6).map((c: Row) => <Link key={c.champion + c.role + c.queue} to={routes.champion(c.champion, "?role=" + c.role)} className="champ-row">
             <ChampIcon name={c.champion} size={30} link={false} /><span><b>{champLabel(c.champion)}</b><small><RoleIcon role={c.role} size={11} /> {queueName(c.queue, true)}</small></span>
