@@ -94,6 +94,13 @@ class InvitationRequest(Body):
     ttl_hours: int | None = None
 
 
+class OwnAccount(Body):
+    group: str = Field(max_length=32)
+    riot_id: str = Field(max_length=64)
+    region: str = Field(max_length=16)
+    platform: str = Field(max_length=8)
+
+
 class AccountRequest(Body):
     riot_id: str = Field(max_length=64)
     region: str = Field(max_length=16)
@@ -298,6 +305,10 @@ def install(app, config, database, *, auth: AuthService, groups: GroupService, a
     @v1.post("/me/accounts", status_code=201)
     def claim(body: Claim, request: Request, caller: Access = Depends(access)):
         return groups.claim(caller, body.group, body.account, client(request))
+
+    @v1.post("/me/accounts/link", status_code=201)
+    def link_own(body: OwnAccount, request: Request, caller: Access = Depends(access)):
+        return groups.link_own_account(caller, body.group, body.riot_id, body.region, body.platform, client(request))
 
     @v1.delete("/me/accounts/{claim_id}", status_code=204)
     def end_claim(claim_id: str, request: Request, caller: Access = Depends(access)):

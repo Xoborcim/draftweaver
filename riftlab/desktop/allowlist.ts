@@ -14,7 +14,7 @@ const ID = "[A-Za-z0-9_-]{1,48}";
 const REMOTE_ALLOWED: [string, RegExp][] = [
   ["GET", /^\/v1\/me(?:\/devices|\/accounts)?$/], ["PATCH", /^\/v1\/me$/],
   ["DELETE", new RegExp("^/v1/me/devices/" + ID + "$")], ["POST", /^\/v1\/me\/devices\/revoke-all$/],
-  ["POST", /^\/v1\/me\/accounts$/], ["DELETE", new RegExp("^/v1/me/accounts/" + ID + "$")],
+  ["POST", /^\/v1\/me\/accounts$/], ["POST", /^\/v1\/me\/accounts\/link$/], ["DELETE", new RegExp("^/v1/me/accounts/" + ID + "$")],
   ["PUT", new RegExp("^/v1/me/accounts/" + ID + "/(?:main|sharing)$")],
   ["GET", new RegExp("^/v1/groups/" + ID + "(?:/members|/invitations|/accounts|/claims|/sync-status)?$")],
   ["GET", new RegExp("^/v1/groups/" + ID + "/audit(?:\\?limit=\\d{1,3})?$")],

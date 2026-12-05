@@ -65,10 +65,13 @@ Details, troubleshooting and day-to-day commands: `deploy/group/README.md` in th
    `RIFTLAB_RIOT_COLLECTION=live` in `group.env`, `$C up -d worker`, then
    `$C --profile tools run --rm tools "riftlab-server sync activate-live --yes --approved-by <you>"`.
    Stop at any time: `riftlab-server sync deactivate-live`.
-4. **Members' Riot accounts** (with each member's agreement): Draftweaver › Administration › Tracked League accounts
-   → enter `Name#TAG`; then on the server
+4. **Members' Riot accounts**: each member links their own under Account › My League accounts (or you enter
+   `Name#TAG` in Draftweaver › Administration › Tracked League accounts, with the member's agreement). Either way it
+   waits as *requested* until resolved on the server:
    `$C --profile tools run --rm tools "riftlab-server sync resolve-request --group <group id> --riot-id 'Name#TAG'"`
-   (`riftlab-server auth users` shows the group id as `public_id`).
+   (`riftlab-server auth users` shows the group id as `public_id`). Then approve the member's ownership claim under
+   Administration › Ownership claims. A group with no tracked account yet is normal: Administration works from the
+   start.
 5. **Invitations:** Administration › Invitations › Create invitation, one per member, sent privately with the zip,
    the server address and `docs/GETTING-STARTED.md`.
 6. **Backups:** ask your friend to schedule `backup create` + `backup verify` daily (`deploy/group/README.md`,

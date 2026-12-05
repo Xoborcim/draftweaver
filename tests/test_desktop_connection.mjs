@@ -512,11 +512,11 @@ test("password change signs in again with the new password; the old refresh toke
 
 test("renderer IPC allowlists: no auth endpoints, no password endpoint, no path tricks", () => {
   for (const [method, path] of [["POST", "/v1/auth/login"], ["POST", "/v1/auth/refresh"], ["POST", "/v1/me/password"], ["GET", "/v1/groups/g/accounts/a/views/analytics"],
-    ["GET", "/v1/groups/../me"], ["DELETE", "/v1/me"], ["GET", "https://evil/v1/me"], ["GET", "/v1/groups/g/audit?limit=5&x=1"], ["PUT", "/v1/me"]]) {
+    ["GET", "/v1/groups/../me"], ["DELETE", "/v1/me"], ["GET", "https://evil/v1/me"], ["GET", "/v1/me/accounts/link"], ["POST", "/v1/me/accounts/link/x"], ["GET", "/v1/groups/g/audit?limit=5&x=1"], ["PUT", "/v1/me"]]) {
     assert.equal(remoteAllowed(method, path), false, method + " " + path);
   }
   for (const [method, path] of [["GET", "/v1/me"], ["GET", "/v1/me/devices"], ["POST", "/v1/groups/g-1/invitations"], ["GET", "/v1/groups/g/audit?limit=100"],
-    ["POST", "/v1/groups/g/claims/c_1/verify"], ["PATCH", "/v1/groups/g/members/u-2"]]) {
+    ["POST", "/v1/groups/g/claims/c_1/verify"], ["PATCH", "/v1/groups/g/members/u-2"], ["POST", "/v1/me/accounts/link"]]) {
     assert.equal(remoteAllowed(method, path), true, method + " " + path);
   }
   assert.ok(dataRequestAllowed("GET", "/analytics?queue=420") && dataRequestAllowed("GET", "/settings?scope=local"));

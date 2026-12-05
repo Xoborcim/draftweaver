@@ -11,8 +11,9 @@ complete first-account onboarding through the real desktop:
    in for the worker's Riot lookup, which this test never contacts);
 4. admin refreshes: the new account is selected, the role is unchanged;
 5. a new member registers with the invitation: role "member", no Administration tab, /admin refused, admin API
-   refused by the server; the member claims the tracked account;
-6. admin approves the claim in Administration.
+   refused by the server; the member links their own Riot ID (not tracked yet) and claims the tracked account;
+6. admin approves the claim in Administration; the operator resolves the member's own link, the admin approves it,
+   and the member sees it as approved.
 
 No dummy account is ever created: until step 3 the group has no account at all.
 
@@ -41,6 +42,7 @@ from riftlab.server.db import Database, migrate, schema  # noqa: E402
 from riftlab.server.fixtures import build, settings_for  # noqa: E402
 
 FIRST = "First Player#TEST"
+OWN = "Friend Main#TEST"   # the member's own account, linked by the member before the group tracks it
 NAV = "[...document.querySelectorAll('.nav-item')].map(n => n.innerText.trim())"
 STATE = "window.riftlab.connection().then(s => ({ group: s.group, role: s.role, selection: s.selection, accounts: s.accounts.length }))"
 FORBIDDEN_CALL = """window.riftlab.remote('POST', '/v1/groups/' + encodeURIComponent(%s) + '/accounts',
@@ -135,6 +137,11 @@ def member_session(facts, server_url, invitation):
             {"do": "dom", "name": "member:admin-api", "code": FORBIDDEN_CALL % json.dumps(facts["group"])},
             {"do": "route", "path": "/sync", "wait": 50},
             {"do": "dom", "name": "member:sync", "code": PROBE},
+            {"do": "route", "path": "/account", "waitFor": "[data-testid=link-form]", "timeout": 20000},
+            {"do": "fill", "selector": "[data-testid=link-riot-id]", "value": OWN},
+            {"do": "click", "name": "member:link", "selector": "[data-testid=link-submit]", "wait": 1500},
+            {"do": "waitFor", "name": "member:link-pending", "selector": "[data-testid=link-pending]", "timeout": 15000},
+            {"do": "screenshot", "file": "10b-member-linked.png"},
             {"do": "route", "path": "/account", "waitFor": "[data-testid=claim-account]", "timeout": 20000},
             {"do": "dom", "name": "member:claim-options", "code": "[...document.querySelectorAll('[data-testid=claim-account] option')].map(o => o.text)"},
             {"do": "dom", "name": "member:pick", "code": """(() => { const s = document.querySelector('[data-testid=claim-account]');
@@ -157,6 +164,15 @@ def admin_approve_session(facts, server_url):
             {"do": "click", "name": "admin2:approve", "selector": "[data-testid=claim-approve]", "wait": 1500},
             {"do": "text", "name": "admin2:claims", "selector": "[data-testid=admin-page]"},
             {"do": "screenshot", "file": "20-claim-approved.png"},
+            {"do": "click", "selector": "[data-testid=admin-tab-accounts]", "wait": 800},
+            {"do": "text", "name": "admin2:accounts-with-link", "selector": "[data-testid=admin-page]"},
+            {"do": "signal", "signal": "resolve-own"},
+            {"do": "awaitFile", "name": "admin2:own-resolved", "signal": "resolve-own"},
+            {"do": "click", "selector": "[data-testid=admin-tab-claims]", "wait": 1200},
+            {"do": "waitFor", "name": "admin2:own-claim-approvable", "selector": "[data-testid=claim-approve]", "timeout": 15000},
+            {"do": "click", "name": "admin2:approve-own", "selector": "[data-testid=claim-approve]", "wait": 1500},
+            {"do": "text", "name": "admin2:claims-final", "selector": "[data-testid=admin-page]"},
+            {"do": "screenshot", "file": "20b-own-claim-approved.png"},
             {"do": "click", "selector": "[data-testid=admin-tab-members]", "wait": 800},
             {"do": "text", "name": "admin2:members", "selector": "[data-testid=admin-page]"},
             {"do": "route", "path": "/community", "waitFor": "[data-testid=member-card]", "timeout": 20000},
@@ -196,7 +212,25 @@ def main():
         invitation = results["admin:invitation"]["value"]
         facts["invitation"] = invitation
         report["member"] = electron(out / "member", member_session(facts, server.url, invitation), out / "userdata-member", facts)
-        report["admin2"] = electron(out / "admin2", admin_approve_session(facts, server.url), out / "userdata-admin2", facts)
+        def resolve_own():
+            a, ga = schema.league_accounts, schema.group_league_accounts
+            with database.read() as connection:
+                ref = connection.execute(a.select().with_only_columns(a.c.public_id).select_from(ga.join(a, a.c.id == ga.c.account_id))
+                                         .where(a.c.riot_id == OWN, ga.c.status == "requested")).scalar()
+            report["resolved_own"] = operator.approve_request(database, group_ref=facts["group"], account_ref=ref,
+                                                              puuid="SYNTHETIC-friend-main", synthetic=True)
+            return report["resolved_own"]
+
+        report["admin2"] = electron(out / "admin2", admin_approve_session(facts, server.url), out / "userdata-admin2", facts,
+                                    handlers={"resolve-own": resolve_own})
+        report["member2"] = electron(out / "member2", [
+            {"do": "waitFor", "selector": "[data-testid=first-launch]", "timeout": 30000},
+            *connect_steps(facts, server.url, username="friend"),
+            {"do": "route", "path": "/account", "waitFor": "[data-testid=ownership]", "timeout": 20000},
+            {"do": "text", "name": "member2:accounts", "selector": "[data-testid=account-page]"},
+            {"do": "dom", "name": "member2:pending", "code": "document.querySelectorAll('[data-testid=link-pending]').length"},
+            {"do": "dom", "name": "member2:state", "code": STATE},
+            {"do": "screenshot", "file": "30-member-own-account-approved.png"}], out / "userdata-member2", facts)
     finally:
         server.stop()
         database.dispose()

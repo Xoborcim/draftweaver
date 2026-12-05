@@ -244,7 +244,26 @@ def approve_request(database, *, group_ref, account_ref, puuid=None, synthetic=F
     with database.transaction() as connection:  # the placeholder request row is closed, the real account tracked
         connection.execute(update(ga).where(ga.c.group_id == group.id, ga.c.account_id == request.id)
                            .values(status="removed", updated_at=utcnow()))
+        target = connection.execute(select(a.c.id).where(a.c.public_id == result["account"])).scalar()
+        move_links(connection, group.id, request.id, target)
     return result
+
+
+def move_links(connection, group_id, placeholder_id, target_id):
+    """Members' claims on a resolved request follow it to the tracked account (a duplicate claim is ended)."""
+    links = schema.league_account_links
+    if placeholder_id == target_id:
+        return
+    held = {row.user_id for row in connection.execute(select(links.c.user_id).where(
+        links.c.account_id == target_id, links.c.status != "ended"))}
+    for row in connection.execute(select(links.c.id, links.c.user_id).where(
+            links.c.account_id == placeholder_id, links.c.group_id == group_id, links.c.status != "ended")).all():
+        if row.user_id in held:
+            connection.execute(update(links).where(links.c.id == row.id).values(
+                status="ended", is_main=False, ended_at=utcnow(), end_reason="merged"))
+        else:
+            connection.execute(update(links).where(links.c.id == row.id).values(account_id=target_id))
+            held.add(row.user_id)
 
 
 def _seen_name(connection, account_id, riot_id, now):

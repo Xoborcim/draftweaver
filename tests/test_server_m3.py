@@ -864,6 +864,58 @@ def test_team_lab_reveals_only_teammates_tracked_in_the_same_group(analytic):
     assert call("GET", f"/v1/groups/{a.bravo}/accounts/{a.friend}/overview", a.dave).status_code == 200
 
 
+def test_members_link_their_own_account_by_riot_id(analytic):
+    a, call = analytic, analytic.w.call
+    link = lambda token, riot_id, group=None: call("POST", "/v1/me/accounts/link", token, json={
+        "group": group or a.bravo, "riot_id": riot_id, "region": "americas", "platform": "NA1"})
+    mine = lambda: {c["riot_id"].casefold(): c for c in call("GET", "/v1/me/accounts", a.dave).json()["accounts"]
+                    if c["status"] != "ended"}
+
+    # A Riot ID the group does not track yet: a pending request claimed by the member, no data, no PUUID.
+    first = link(a.dave, "Dave Main#TEST")
+    assert first.status_code == 201, first.text
+    body = first.json()
+    assert body["status"] == "claimed" and body["account_status"] == "requested"
+    assert link(a.dave, "dave main#test").json()["id"] == body["id"]          # idempotent, case-insensitive
+    assert body["account"] not in [x["id"] for x in call("GET", f"/v1/groups/{a.bravo}/accounts", a.dave).json()["accounts"]]
+    admin_view = {x["id"]: x for x in call("GET", f"/v1/groups/{a.bravo}/accounts", a.carol).json()["accounts"]}
+    assert admin_view[body["account"]]["status"] == "requested" and admin_view[body["account"]]["ownership"] == "claimed"
+    assert mine()["dave main#test"]["account_status"] == "requested"
+    claim = next(c for c in call("GET", f"/v1/groups/{a.bravo}/claims", a.carol).json()["claims"] if c["id"] == body["id"])
+    assert claim["account_status"] == "requested"
+    refused = call("POST", f"/v1/groups/{a.bravo}/claims/{body['id']}/verify", a.carol)
+    assert refused.status_code == 409                                            # approve only once it is tracked
+
+    # Validation and isolation: no Riot ID shape, no foreign group.
+    assert link(a.dave, "no tag here").status_code == 400
+    assert link(a.dave, "Dave#").status_code == 400
+    assert link(a.bob, "Bob Main#TEST").status_code == 404                     # bob is not in bravo
+
+    # The operator resolves the request; the member's claim follows to the tracked account.
+    resolved = operator.approve_request(a.database, group_ref=a.bravo, account_ref=body["account"],
+                                        puuid="SYNTHETIC-DAVE", synthetic=True)
+    after = mine()["dave main#test"]
+    assert after["account"] == resolved["account"] and after["account_status"] == "tracked" and after["id"] == body["id"]
+    assert call("POST", f"/v1/groups/{a.bravo}/claims/{body['id']}/verify", a.carol).json()["status"] == "verified"
+    assert mine()["dave main#test"]["verification"] == "admin_approved"
+
+    # An account the group already tracks: a plain claim, no new request.
+    tracked = link(a.dave, "Synthetic Friend1#TEST").json()
+    assert tracked["account"] == a.friend and tracked["account_status"] == "tracked" and tracked["status"] == "claimed"
+
+    # A request that resolves to an account already known to the server (merge): the claim moves with it.
+    merge = link(a.dave, "Staging Owner#TEST").json()
+    assert merge["account_status"] == "requested" and merge["account"] != a.owner
+    operator.approve_request(a.database, group_ref=a.bravo, account_ref=merge["account"])
+    assert mine()["staging owner#test"]["account"] == a.owner
+
+    # Clean up the module-wide world.
+    for claim_id in (body["id"], tracked["id"], merge["id"]):
+        assert call("DELETE", f"/v1/me/accounts/{claim_id}", a.dave).status_code == 204
+    assert call("DELETE", f"/v1/groups/{a.bravo}/accounts/{a.owner}", a.carol).status_code == 204
+    assert call("DELETE", f"/v1/groups/{a.bravo}/accounts/{resolved['account']}", a.carol).status_code == 204
+
+
 def test_requests_need_operator_approval_and_renames_keep_history(analytic):
     a, call = analytic, analytic.w.call
     request = call("POST", f"/v1/groups/{a.alpha}/accounts", a.alice,
