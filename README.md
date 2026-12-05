@@ -1,14 +1,22 @@
-# RiftLab
+# Draftweaver (RiftLab)
 
-## Draftweaver private group setup
+Draftweaver is a private League of Legends archive and analytics app. The group server runs on **Linux** with Docker and PostgreSQL. Group members use the **Windows** desktop app and connect to the server over private HTTPS on Tailscale.
 
-If you're hosting the group server, download `Draftweaver-v1.0-server-handoff.zip` and open `HOST-SETUP.md` inside it. If you're joining the group on Windows, download the desktop installer ZIP and `GETTING-STARTED.md`, then ask the group owner for the server URL and your invitation code. [Draftweaver releases](https://github.com/Xoborcim/draftweaver/releases)
+## Host the group server on Linux
 
-## Local archive development
+1. Use a Linux host with Docker Engine 24 or later, the Docker Compose plugin 2.20 or later, and a non-root account that can run Docker.
+2. Download and extract the server handoff ZIP on the host. Open `HOST-SETUP.md` inside for checksum verification, Docker startup, the public backup key, and private HTTPS setup. [Download the Linux server handoff](https://github.com/Xoborcim/draftweaver/releases/download/v1.0.0/Draftweaver-v1.0-server-handoff.zip)
+3. Verify the server from another device on the group's Tailscale network, then give the group owner the HTTPS URL. The owner sets up the first admin account and member invitations. [Server operations guide](deploy/group/README.md)
 
-RiftLab is a local League of Legends archive and analytics desktop app for 134340#Mog on NA1. The default profile is ADC and Support, with Jhin, Ashe and experimental ADC Sivir. Riot credentials stay in the Python backend and Windows Credential Manager.
+The optional prebuilt Docker images are for **x86-64 Linux** when both the deployment user's UID and GID are `1000`. The handoff also includes instructions for building the images on the server. [v1.0.0 release files](https://github.com/Xoborcim/draftweaver/releases/tag/v1.0.0)
 
-## Launch the Windows desktop app
+## Join the group on Windows
+
+1. Install Python 3.11 or newer and Node.js 22 LTS or newer on Windows 10 or 11. Sign in to the group's Tailscale network.
+2. Download and extract the desktop ZIP, then double-click `Install Draftweaver.cmd`. [Download the Windows desktop installer](https://github.com/Xoborcim/draftweaver/releases/download/v1.0.0/Draftweaver-desktop-ed1e94d.zip)
+3. Launch Draftweaver from the desktop shortcut. Enter the HTTPS URL and one-time invitation code from the group owner. The group server handles Riot collection for members. [Member setup guide](docs/GETTING-STARTED.md)
+
+## Develop the Windows desktop app from source
 
 Set up the Windows Python environment and Node.js once. Run these from the project root in PowerShell.
 
@@ -29,7 +37,7 @@ Phase 3–4 adds an optional live collector for Riot's local Live Client Data AP
 
 [Architecture, roadmap, and test strategy](docs/architecture.md) · [Database schema](docs/schema.md)
 
-## Install on Windows
+## Run the Python tests on Windows
 
 Run these commands from the project folder in PowerShell. Python 3.11 or newer is required. Python 3.13 is the development interpreter.
 
