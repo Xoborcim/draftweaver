@@ -69,22 +69,28 @@ def match_rows(view):
     duration = match.get("duration_s")
     if match.get("queue_id") not in SR_QUEUES or not duration or duration < MIN_DURATION_S or len(players) != 10:
         return []
+    def support(p):
+        heal, shield = p.get("healing_teammates"), p.get("shielding_teammates")
+        return None if heal is None and shield is None else (heal or 0) + (shield or 0)
+
+    fields = {"damage": lambda p: p.get("damage_to_champions"), "gold": lambda p: p.get("gold"),
+              "buildings": lambda p: p.get("damage_to_buildings"), "objectives": lambda p: p.get("damage_to_objectives"),
+              "support": support, "cc": lambda p: p.get("time_ccing_s")}
     teams = {}
-    for p in players:
-        t = teams.setdefault(p["team_id"], {k: 0 for k in ("kills", "damage", "gold", "buildings", "objectives", "support", "cc")})
-        t["kills"] += p.get("kills") or 0
-        t["damage"] += p.get("damage_to_champions") or 0
-        t["gold"] += p.get("gold") or 0
-        t["buildings"] += p.get("damage_to_buildings") or 0
-        t["objectives"] += p.get("damage_to_objectives") or 0
-        t["support"] += (p.get("healing_teammates") or 0) + (p.get("shielding_teammates") or 0)
-        t["cc"] += p.get("time_ccing_s") or 0
+    for p in players:  # a team total is unknown (None) if any member's value is missing: shares are then excluded
+        t = teams.setdefault(p["team_id"], {k: 0 for k in fields})
+        for key, get in fields.items():
+            value = get(p)
+            t[key] = None if value is None or t[key] is None else t[key] + value
     frame = _frame_at((view.get("timeline") or {}).get("frames") or []) if (view.get("timeline") or {}).get("available") else None
     snap = (frame or {}).get("participants") or {}
     snap = {int(k): v for k, v in snap.items()} if isinstance(snap, dict) else {s["participant_id"]: s for s in snap}
     # Jungle involvement in each lane before 10:00 (timeline kill events): takedowns on a player's lane opponent with
     # their own jungler participating, and on the player with the enemy jungler participating.
-    junglers = {p["team_id"]: p["participant_id"] for p in players if p.get("role") == "JUNGLE"}
+    junglers = {}
+    for p in players:
+        if p.get("role") == "JUNGLE":
+            junglers[p["team_id"]] = None if p["team_id"] in junglers else p["participant_id"]  # two junglers: unknown
     kills10 = [e for e in (view.get("timeline") or {}).get("events") or () if e.get("type") == "CHAMPION_KILL"
                and e.get("t") is not None and e["t"] < 600_000] if frame else None
     rows = []
@@ -92,7 +98,7 @@ def match_rows(view):
         t = teams[p["team_id"]]
         gold_share = _share(p.get("gold"), t["gold"])
         shares = [_share(p.get("damage_to_champions"), t["damage"]), _share(p.get("damage_to_objectives"), t["objectives"]),
-                  _share((p.get("healing_teammates") or 0) + (p.get("shielding_teammates") or 0), t["support"]),
+                  _share(support(p), t["support"]),
                   _share(p.get("time_ccing_s"), t["cc"])]
         known = [s for s in shares if s is not None]
         row = {
@@ -113,8 +119,9 @@ def match_rows(view):
         opponents = [q for q in players if q["team_id"] != p["team_id"] and q.get("role") and q.get("role") == p.get("role")]
         row["champion"] = p.get("champion_name")
         row["jungle_for_10"] = row["jungle_against_10"] = None
-        if kills10 is not None and len(opponents) == 1 and p.get("role") != "JUNGLE":
-            own_j, enemy_j = junglers.get(p["team_id"]), junglers.get(opponents[0]["team_id"])
+        own_j = junglers.get(p["team_id"])
+        enemy_j = junglers.get(opponents[0]["team_id"]) if len(opponents) == 1 else None
+        if kills10 is not None and len(opponents) == 1 and p.get("role") != "JUNGLE" and own_j is not None and enemy_j is not None:
             involved = lambda e, j: j is not None and (e.get("killer_id") == j or j in (e.get("assists") or ()))
             row["jungle_for_10"] = sum(1 for e in kills10 if e.get("victim_id") == opponents[0]["participant_id"] and involved(e, own_j))
             row["jungle_against_10"] = sum(1 for e in kills10 if e.get("victim_id") == p["participant_id"] and involved(e, enemy_j))
@@ -130,22 +137,25 @@ def match_rows(view):
 class Reference:
     """Sorted metric values per (role, won) and per role, from reference rows."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, *, role_only=False):
         self.values = {}
+        self.role_only = role_only  # True: ignore match outcome (used by the outcome-direction validation check)
         for row in rows:
             for metrics in COMPONENTS.values():
                 for metric, _ in metrics[1]:
                     v = row.get(metric)
                     if v is None:
                         continue
-                    self.values.setdefault((row["role"], row["won"], metric), []).append(v)
-                    self.values.setdefault((row["role"], None, metric), []).append(v)
+                    if isinstance(row.get("won"), bool):
+                        self.values.setdefault((row["role"], row["won"], metric), []).append(v)
+                    self.values.setdefault((row["role"], "any", metric), []).append(v)
         for values in self.values.values():
             values.sort()
 
     def percentile(self, role, won, metric, value):
         """Mid-rank percentile (0-100) and the cohort used; None if no cohort is large enough."""
-        for key, level in (((role, won, metric), "role_outcome"), ((role, None, metric), "role")):
+        keys = (((role, won, metric), "role_outcome"),) if isinstance(won, bool) and not self.role_only else ()
+        for key, level in keys + (((role, "any", metric), "role"),):
             values = self.values.get(key) or []
             if len(values) >= MIN_COHORT:
                 below, equal = bisect_left(values, value), bisect_right(values, value) - bisect_left(values, value)
@@ -191,14 +201,18 @@ def _kendall(a, b):
                 continue
             pairs += 1
             concordant += (x > 0) == (y > 0)
-    return 1.0 if not pairs else (2 * concordant - pairs) / pairs
+    return None if not pairs else (2 * concordant - pairs) / pairs  # tau-a over untied pairs
 
 
 def validate(matches, reference, *, sample=300):
-    """Design section 6 checks on the reference data itself. ``matches`` is a list of 10-row lists."""
+    """Design section 6 checks on the reference data. ``matches`` is a list of 10-row lists.
+
+    Gating checks (all must pass): enough data, weight sensitivity, and outcome direction. Role and outcome balance and
+    the constructed cases are reported as *sanity* checks only: with role x outcome cohorts the first two hold by
+    construction, and the constructed cases are built from cohort quantiles, so neither is evidence for the model."""
     base_w = {k: w for k, (w, _) in COMPONENTS.items()}
     scored = [[(r, score_row(r, reference)) for r in rows] for rows in matches[:sample]]
-    checks = [{"check": "enough_data", "value": len(matches), "ok": len(matches) >= MIN_REFERENCE_MATCHES,
+    checks = [{"check": "enough_data", "gating": True, "value": len(matches), "ok": len(matches) >= MIN_REFERENCE_MATCHES,
                "rule": f"at least {MIN_REFERENCE_MATCHES} other eligible matches as reference"}]
     # Weight sensitivity: +-5 points on each weight keeps the within-match ordering (mean Kendall tau >= 0.8).
     taus = []
@@ -212,31 +226,44 @@ def validate(matches, reference, *, sample=300):
                 w[name] = max(0.0, w[name] + delta)
                 total = sum(w.values())
                 w = {k: v / total for k, v in w.items()}
-                taus.append(_kendall(base, [score_row(r, reference, w)["composite"] for r, _ in rows]))
+                perturbed = [score_row(r, reference, w)["composite"] for r, _ in rows]
+                if any(v is None for v in perturbed):
+                    continue  # coverage fell below the threshold under this perturbation: not comparable
+                tau = _kendall(base, perturbed)
+                if tau is not None:
+                    taus.append(tau)
     tau = mean(taus) if taus else None
-    checks.append({"check": "weight_sensitivity", "value": tau, "ok": tau is not None and tau >= 0.8,
-                   "rule": "mean Kendall tau >= 0.8 under +-5 point weight changes"})
+    checks.append({"check": "weight_sensitivity", "gating": True, "value": tau, "ok": tau is not None and tau >= 0.8,
+                   "rule": "mean Kendall tau (untied pairs) >= 0.8 under +-5 point weight changes"})
+    # Outcome direction: scored against role-only cohorts (outcome ignored), players on winning teams should on average
+    # contribute more than players on losing teams. This can fail if the components measure nothing related to play.
+    role_only = Reference([r for rows in matches for r in rows], role_only=True)
+    plain = [(r, score_row(r, role_only)["composite"]) for rows in matches[:sample] for r in rows]
+    won = [c for r, c in plain if c is not None and r.get("won") is True]
+    lost = [c for r, c in plain if c is not None and r.get("won") is False]
+    direction = mean(won) - mean(lost) if len(won) >= 50 and len(lost) >= 50 else None
+    checks.append({"check": "outcome_direction", "gating": True, "value": direction, "ok": direction is not None and direction >= 3,
+                   "rule": "against role-only cohorts, winners average at least 3 points above losers"})
     flat = [(r, s) for rows in scored for r, s in rows if s["composite"] is not None]
     by_role = {}
     for r, s in flat:
         by_role.setdefault(r["role"], []).append(s["composite"])
     role_means = {k: mean(v) for k, v in by_role.items() if len(v) >= 20}
     spread = max(role_means.values()) - min(role_means.values()) if len(role_means) >= 5 else None
-    checks.append({"check": "role_bias", "value": spread, "ok": spread is not None and spread <= 8,
-                   "rule": "mean composite of the five roles within 8 points", "detail": role_means})
+    checks.append({"check": "role_balance", "gating": False, "value": spread, "ok": spread is not None and spread <= 8,
+                   "rule": "sanity: role means within 8 points (holds by construction with within-role cohorts)", "detail": role_means})
     wins = [s["composite"] for r, s in flat if r["won"] is True]
     losses = [s["composite"] for r, s in flat if r["won"] is False]
     gap = abs(mean(wins) - mean(losses)) if len(wins) >= 20 and len(losses) >= 20 else None
-    checks.append({"check": "outcome_bias", "value": gap, "ok": gap is not None and gap <= 8,
-                   "rule": "winners and losers within 8 points (scores are relative to the same outcome)"})
-    # Constructed cases from cohort quantiles (no invented players: each value is a real cohort quantile).
-    checks.append(_constructed(reference))
-    return {"method": METHOD_VERSION, "passed": all(c["ok"] for c in checks), "checks": checks,
+    checks.append({"check": "outcome_balance", "gating": False, "value": gap, "ok": gap is not None and gap <= 8,
+                   "rule": "sanity: winners and losers within 8 points (holds by construction with within-outcome cohorts)"})
+    checks.append({**_constructed(reference), "gating": False})
+    return {"method": METHOD_VERSION, "passed": all(c["ok"] for c in checks if c["gating"]), "checks": checks,
             "matches": len(scored), "rows": len(flat)}
 
 
 def _quantile(reference, role, metric, q):
-    values = reference.values.get((role, None, metric)) or []
+    values = reference.values.get((role, "any", metric)) or []
     return values[min(len(values) - 1, int(q * len(values)))] if len(values) >= MIN_COHORT else None
 
 
@@ -266,34 +293,50 @@ def _constructed(reference):
     s, c, p = (score_row(r, reference)["composite"] for r in (support, carry, passive))
     ok = None not in (s, c, p) and s > c and p <= 50
     return {"check": "constructed_cases", "ok": ok, "value": {"support": s, "farm_heavy_carry": c, "low_death_passive": p},
-            "rule": "impactful support > farm-heavy low-impact carry; low-death low-participation player <= 50"}
+            "rule": "sanity: support built from high cohort quantiles > carry built from low ones; passive player <= 50"}
+
+
+def models(summaries, cache=None):
+    """Validation result and lane-adjustment model over all stored matches, cached on the exact set of matches.
+
+    Both describe the account's data as a whole (the target match is one of hundreds); per-match scoring below still
+    uses a reference without the target match, and the adjustment leaves the target match out of champion effects."""
+    usable = [s for s in summaries if s.get("contribution")]
+    key = hash(tuple(sorted((s.get("match_id"), s.get("started_ms"), len(s["contribution"])) for s in usable)))
+    if cache is not None and cache.get("key") == key:
+        return cache["value"]
+    from riftlab import opponent_adjust
+    matches = [s["contribution"] for s in usable]
+    reference = Reference([r for rows in matches for r in rows])
+    value = {"validation": validate(matches, reference),
+             "adjust": opponent_adjust.fit([(s.get("started_ms"), s["contribution"], s.get("participant_id")) for s in usable]),
+             "index": {s.get("match_id"): i for i, s in enumerate(usable)}}
+    if cache is not None:
+        cache.clear()
+        cache.update(key=key, value=value)
+    return value
 
 
 def contribution_view(match_id, summaries, *, validation_cache=None):
     """Contribution for every player of one stored match, relative to all other stored matches."""
     from riftlab import opponent_adjust
-    target, others, timed = None, [], []
+    target, others = None, []
     for row in summaries:
         rows = row.get("contribution") or []
         if row.get("match_id") == match_id:
             target = rows
         elif rows:
             others.append(rows)
-            timed.append((row.get("started_ms"), rows))
     if not target:
         return {"available": False, "reason": "Contribution is computed for Summoner's Rift games of 15 minutes or more with all ten roles known."}
     reference = Reference([r for rows in others for r in rows])
-    if validation_cache is not None and validation_cache.get("n") == len(others) and "adjust" in validation_cache:
-        validation, adjust_model = validation_cache["result"], validation_cache["adjust"]
-    else:
-        validation, adjust_model = validate(others, reference), opponent_adjust.fit(timed)
-        if validation_cache is not None:
-            validation_cache.update(n=len(others), result=validation, adjust=adjust_model)
+    fitted = models(summaries, validation_cache)
+    validation, adjust_model, match_index = fitted["validation"], fitted["adjust"], fitted["index"].get(match_id)
     players = []
     for row in target:
         scored = score_row(row, reference)
         lane_opp = [q for q in target if q["team_id"] != row["team_id"] and q.get("role") == row.get("role")]
-        adjusted = opponent_adjust.adjust(row, lane_opp[0].get("champion") if len(lane_opp) == 1 else None, adjust_model)
+        adjusted = opponent_adjust.adjust(row, lane_opp[0].get("champion") if len(lane_opp) == 1 else None, adjust_model, match_index)
         players.append({"participant_id": row["participant_id"], "team_id": row["team_id"], "role": row["role"],
                         "gold_share": row["gold_share"], "components": scored["components"],
                         "coverage": scored["coverage"],

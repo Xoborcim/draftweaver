@@ -221,3 +221,33 @@ Result on the owner's isolated archive copy (2,552 lane rows; 1,786 train / 766 
 
 The models are refitted per account on that account's stored matches, so the decision can differ between members
 and is shown in the Team contribution panel.
+
+## 12. Statistical review revision (2026-12-04): validation gates and `oa-2`
+
+An independent statistical review found that two of the original rcs-1 checks (role and outcome balance) pass by
+construction, because percentiles are computed within role and result. They are kept as non-gating sanity checks.
+Sections 10–11 above describe the earlier state; this section supersedes them where they differ.
+
+**Gating checks (all must pass for the overall figure to be shown):**
+
+* `enough_data`: at least `MIN_REFERENCE_MATCHES` eligible matches.
+* `weight_sensitivity`: rank agreement (Kendall tau-a over untied pairs) between the composite and composites with
+  perturbed weights; perturbations that leave a row without a composite are skipped rather than failing.
+* `outcome_direction`: with a role-only reference (result ignored), winners' composites exceed losers' by at least
+  3 points, with at least 50 rows on each side. Components unrelated to winning fail this check (tested on noise).
+
+**Other fixes:** missing values are excluded, never treated as zero (team totals become unknown if any member's value
+is missing); the lane-opponent jungler fields require one unique jungler per team; role baselines and cohorts in role
+profiles exclude the owner's own rows; validation and the adjustment model are cached by the set of matches rather
+than recomputed on each request; provisional figures are not coloured.
+
+**`oa-2`:** the train/test split is by match (70/30 by start time), champion effects exclude the owner's rows and
+are computed leave-one-match-out, and a target is used only with at least 30 held-out matches and an R² gain of at
+least 0.02 over the role average.
+
+**Result on an isolated copy of the real archive** (copy deleted afterwards; aggregates only): 546 summaries, 319
+eligible matches. Validation passed: weight sensitivity 0.95, winners minus losers 6.6 points; role balance 0.41,
+outcome balance 0.01. Adjustment: 223 training and 96 held-out matches (768 held-out rows). Gold @10 held-out
+R² 0.035 vs 0.000 (usable); CS @10 0.063 vs 0.000 (usable). Both explain only a small share of lane differences,
+so the adjusted values are shown next to the raw ones, never instead of them. The jungle coefficients are equal and
+opposite by construction (each lane row has a mirrored opponent row).

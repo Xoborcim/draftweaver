@@ -421,7 +421,7 @@ def create_desktop_app(settings, token, training_path, *, assets=None, state_dir
         from riftlab import role_profiles
         with read_archive() as archive:
             _, rows = owner_summaries(archive)
-        return role_profiles.profiles(rows)
+        return role_profiles.profiles(rows, cache=contribution_validation)
 
 
     @app.get("/matches/{match_id}/contribution")

@@ -398,7 +398,7 @@ class DesktopViews:
         from riftlab import role_profiles
         grant, settings = self.p._grant(access, group_ref, account_ref)
         summaries, _, derived = self._derived(access, grant, settings)
-        return self.p._envelope(grant, _strip_identifiers(role_profiles.profiles(summaries)), derived=derived)
+        return self.p._envelope(grant, _strip_identifiers(role_profiles.profiles(summaries, cache=self._contribution_cache.setdefault(grant.id, {}))), derived=derived)
 
     def contribution(self, access, group_ref, account_ref, match_id):
         """Per-player contribution for one match of this account, relative to its other stored matches."""

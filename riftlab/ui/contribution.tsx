@@ -51,7 +51,7 @@ export function ContributionPanel({ view }: { view: Row }) {
 }
 
 function Score({ value, provisional, n }: { value: number; provisional?: boolean; n?: number }) {
-  return <span className={cls("pctl", value >= 70 ? "ok-text" : value <= 30 ? "miss-text" : "")} title={n ? `Compared with ${n} rows` : undefined}>
+  return <span className={cls("pctl", !provisional && value >= 70 ? "ok-text" : !provisional && value <= 30 ? "miss-text" : "")} title={n ? `Compared with ${n} rows` : undefined}>
     {provisional ? "~" : ""}{Math.round(value)}</span>;
 }
 

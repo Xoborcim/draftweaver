@@ -30,21 +30,33 @@ def synthetic_row(rng, role, won, pid=1, team=100, **over):
     return row
 
 
-def synthetic_matches(n, seed=3):
+def synthetic_matches(n, seed=3, edge=1.0):
+    """Role-typical rows; players on the winning team are somewhat better on average (``edge`` 0 = unrelated)."""
     rng = random.Random(seed)
     out = []
     for _ in range(n):
         blue_won = rng.random() < .5
-        out.append([synthetic_row(rng, role, blue_won if team == 100 else not blue_won, pid=i * 5 + j + 1, team=team)
-                    for i, team in enumerate((100, 200)) for j, role in enumerate(ROLES)])
+        rows = []
+        for i, team in enumerate((100, 200)):
+            for j, role in enumerate(ROLES):
+                won = blue_won if team == 100 else not blue_won
+                row = synthetic_row(rng, role, won, pid=i * 5 + j + 1, team=team)
+                sign = edge if won else -edge
+                for key, step in (("kill_participation", .05), ("conversion", .1), ("deaths_per_10", -.3),
+                                  ("objective_share", .03), ("gold_diff_10", 150), ("vision_per_min", .1)):
+                    row[key] += sign * step
+                rows.append(row)
+        out.append(rows)
     return out
 
 
 def test_percentiles_are_within_role_and_outcome_with_fallback():
     matches = synthetic_matches(400)
     ref = rcs.Reference([r for m in matches for r in m])
-    pct, level, n = ref.percentile("UTILITY", True, "vision_per_min", 2.2)
-    assert level == "role_outcome" and 35 < pct < 65 and n >= rcs.MIN_COHORT  # a typical support is mid-pack among supports
+    winning_supports = sorted(r["vision_per_min"] for m in matches for r in m if r["role"] == "UTILITY" and r["won"])
+    typical = winning_supports[len(winning_supports) // 2]
+    pct, level, n = ref.percentile("UTILITY", True, "vision_per_min", typical)
+    assert level == "role_outcome" and 45 < pct < 55 and n == len(winning_supports) >= rcs.MIN_COHORT  # the median winning support is mid-pack
     small = rcs.Reference([r for m in matches[:12] for r in m])  # ~12 rows per role/outcome: below MIN_COHORT
     assert small.percentile("UTILITY", True, "vision_per_min", 2.2) is None
 
@@ -77,7 +89,8 @@ def test_validation_passes_on_role_typical_data_and_reports_every_check():
     ref = rcs.Reference([r for m in matches for r in m])
     result = rcs.validate(matches, ref)
     names = {c["check"] for c in result["checks"]}
-    assert names == {"enough_data", "weight_sensitivity", "role_bias", "outcome_bias", "constructed_cases"}
+    assert names == {"enough_data", "weight_sensitivity", "outcome_direction", "role_balance", "outcome_balance", "constructed_cases"}
+    assert {c["check"] for c in result["checks"] if c["gating"]} == {"enough_data", "weight_sensitivity", "outcome_direction"}
     assert result["passed"], result["checks"]
     cases = next(c for c in result["checks"] if c["check"] == "constructed_cases")["value"]
     assert cases["support"] > cases["farm_heavy_carry"] and cases["low_death_passive"] <= 50
@@ -147,3 +160,30 @@ def test_too_few_reference_matches_never_validate():
     ref = rcs.Reference([r for m in matches for r in m])
     result = rcs.validate(matches, ref)
     assert not result["passed"] and next(c for c in result["checks"] if c["check"] == "enough_data")["ok"] is False
+
+
+def test_outcome_direction_fails_when_components_are_unrelated_to_winning():
+    matches = synthetic_matches(300, seed=9, edge=0.0)  # every metric independent of the result
+    result = rcs.validate(matches, rcs.Reference([r for m in matches for r in m]))
+    direction = next(c for c in result["checks"] if c["check"] == "outcome_direction")
+    assert not direction["ok"] and not result["passed"]
+
+
+def test_weight_perturbation_that_drops_coverage_does_not_crash():
+    matches = synthetic_matches(150)
+    for rows in matches:  # only laning, survival, objectives, vision: coverage exactly 0.60
+        for r in rows:
+            for k in ("damage_share", "kill_participation", "cc_per_min", "conversion"):
+                r[k] = None
+    result = rcs.validate(matches, rcs.Reference([r for m in matches for r in m]))
+    assert "checks" in result  # no TypeError from None composites under perturbation
+
+
+def test_models_cache_is_keyed_on_the_exact_match_set():
+    cache = {}
+    summaries = [{"match_id": f"NA1_{i}", "started_ms": i, "participant_id": 1, "contribution": rows}
+                 for i, rows in enumerate(synthetic_matches(120))]
+    first = rcs.models(summaries, cache)
+    assert rcs.models(summaries, cache) is first
+    changed = summaries[:-1] + [{**summaries[-1], "match_id": "NA1_new"}]
+    assert rcs.models(changed, cache) is not first, "same count, different matches: recomputed"

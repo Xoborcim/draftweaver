@@ -18,7 +18,8 @@ def summaries(own_roles, seed=5, cs=7.0):
         out.append({"match_id": f"NA1_{i}", "started_ms": 1_760_000_000_000 - i * 3_600_000, "queue_id": 420, "role": role,
                     "eligible": True, "won": won, "participant_id": pid, "duration_s": 1800, "deaths": rng.randint(1, 8),
                     "cs_min": rng.gauss(cs, .8), "kill_participation": own["kill_participation"], "damage_share": own["damage_share"],
-                    "gold_share": own["gold_share"], "vision_score": 30, "champion_name": rng.choice(["Ahri", "Lux", "Jinx"]),
+                    "gold_share": own["gold_share"], "vision_score": 30,
+                    "gold_diff_10": own["gold_diff_10"], "champion_name": rng.choice(["Ahri", "Lux", "Jinx"]),
                     "champion_id": 1, "facts": {"gold_diff_at_10": own["gold_diff_10"], "cs_diff_at_10": own["cs_diff_10"]},
                     "contribution": rows})
     return out
@@ -36,9 +37,9 @@ def test_every_role_is_reported_with_honest_sample_labels():
 
 
 def test_shrinkage_pulls_small_samples_toward_the_role_baseline():
-    result = role_profiles.profiles(summaries(["BOTTOM"] * 40 + ["UTILITY"] * 3))
+    result = role_profiles.profiles(summaries(["BOTTOM"] * 60 + ["UTILITY"] * 3))  # enough non-owner rows for a baseline
     by = {r["role"]: r for r in result["roles"]}
-    for role, games in (("BOTTOM", 40), ("UTILITY", 3)):
+    for role, games in (("BOTTOM", 60), ("UTILITY", 3)):
         m = next(x for x in by[role]["metrics"] if x["metric"] == "kill_participation")
         assert m["n"] == games and m["baseline"] is not None
         weight = games / (games + role_profiles.PRIOR)
@@ -55,11 +56,11 @@ def test_metric_without_a_baseline_is_not_shrunk_and_single_game_has_no_interval
 
 
 def test_composite_appears_only_when_validation_passed():
-    rows = summaries(["BOTTOM"] * 30)
+    rows = summaries(["BOTTOM"] * 60)
     assert role_profiles.profiles(rows, validation={"passed": False})["roles"][3]["contribution"]["composite"] is None
     passed = role_profiles.profiles(rows, validation={"passed": True})
     bot = next(r for r in passed["roles"] if r["role"] == "BOTTOM")
-    assert bot["contribution"]["composite"]["n"] == 30 and bot["contribution"]["composite"]["spread"] is not None
+    assert bot["contribution"]["composite"]["n"] == 60 and bot["contribution"]["composite"]["spread"] is not None
 
 
 def test_server_roles_view_is_group_scoped(database):
@@ -77,3 +78,15 @@ def test_server_roles_view_is_group_scoped(database):
     env.call("DELETE", f"/v1/groups/{env.group}/members/{next(m['id'] for m in members if m['username'] == 'erin')}")
     assert env.call("GET", url, outsider).status_code in (401, 404)
     env.world.client.close()
+
+
+def test_owner_is_not_in_the_role_baseline():
+    rows = summaries(["BOTTOM"] * 60)
+    for s in rows:  # make the owner's kill participation extreme: the baseline must not move toward it
+        for r in s["contribution"]:
+            if r["participant_id"] == s["participant_id"]:
+                r["kill_participation"] = 5.0
+        s["kill_participation"] = 5.0
+    bot = next(r for r in role_profiles.profiles(rows, validation={"passed": False})["roles"] if r["role"] == "BOTTOM")
+    kp = next(m for m in bot["metrics"] if m["metric"] == "kill_participation")
+    assert kp["baseline"] < 1.0 and kp["mean"] == 5.0

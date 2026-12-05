@@ -35,8 +35,8 @@ METRICS = (
     ("kill_participation", "Kill participation", lambda s: s.get("kill_participation"), lambda r: r.get("kill_participation"), True),
     ("damage_share", "Team damage share", lambda s: s.get("damage_share"), lambda r: r.get("damage_share"), True),
     ("gold_share", "Team gold share", lambda s: s.get("gold_share"), lambda r: r.get("gold_share"), None),
-    ("gold_diff_10", "Gold vs lane opponent at 10:00", lambda s: (s.get("facts") or {}).get("gold_diff_at_10"), lambda r: r.get("gold_diff_10"), True),
-    ("cs_diff_10", "CS vs lane opponent at 10:00", lambda s: (s.get("facts") or {}).get("cs_diff_at_10"), lambda r: r.get("cs_diff_10"), True),
+    ("gold_diff_10", "Gold vs lane opponent at 10:00", lambda s: (_own_row(s) or {}).get("gold_diff_10"), lambda r: r.get("gold_diff_10"), True),
+    ("cs_diff_10", "CS vs lane opponent at 10:00", lambda s: (_own_row(s) or {}).get("cs_diff_10"), lambda r: r.get("cs_diff_10"), True),
     ("vision_per_min", "Vision score per minute",
      lambda s: s["vision_score"] * 60 / s["duration_s"] if s.get("vision_score") is not None and s.get("duration_s") else None,
      lambda r: r.get("vision_per_min"), True),
@@ -57,13 +57,15 @@ def _own_row(summary):
     return next((r for r in rows if r["participant_id"] == summary.get("participant_id")), None)
 
 
-def profiles(summaries, *, validation=None):
+def profiles(summaries, *, validation=None, cache=None):
     games = [s for s in summaries if s.get("eligible", True) and s.get("queue_id") in SR_QUEUES and s.get("role") in ROLES]
     games.sort(key=lambda s: -(s.get("started_ms") or 0))
-    all_rows = [r for s in games for r in (s.get("contribution") or [])]
+    # Baselines and reference cohorts use the *other* nine players of each match: the owner's own rows are excluded
+    # so the owner is never compared with themselves.
+    all_rows = [r for s in games for r in (s.get("contribution") or []) if r["participant_id"] != s.get("participant_id")]
     reference = rcs.Reference(all_rows) if all_rows else None
     if validation is None and reference is not None:
-        validation = rcs.validate([s["contribution"] for s in games if s.get("contribution")], reference)
+        validation = rcs.models(summaries, cache)["validation"]
     composite_ok = bool(validation and validation.get("passed"))
     out = []
     for role in ROLES:
