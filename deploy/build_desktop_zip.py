@@ -5,13 +5,20 @@ to run with uncommitted changes so the zip always matches a commit.
 Usage: python deploy/build_desktop_zip.py [output_dir]
 """
 import hashlib
+import re
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FORBIDDEN = (".sqlite3", ".sqlite", ".db", ".dpapi", ".pem", ".key", ".env", "riftlab.toml")
+# Only what a member's PC needs: the app, its Python package metadata, the installer and the member guide.
+PATHS = ["Install Draftweaver.cmd", "pyproject.toml", "README.md", "riftlab.example.toml", "riftlab",
+         "docs/GETTING-STARTED.md"]
+FORBIDDEN = (".sqlite3", ".sqlite", ".db", ".dpapi", ".key", ".gpg", ".parquet", ".zip", "riftlab.toml")
+ALLOWED = {b"RGAPI-11111111-2222-3333"}  # the fake key in sanitizer tests (same allowance as build_package.py)
+SECRET_TEXT = (re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY"),
+               re.compile(rb"RGAPI-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"))
 
 
 def main():
@@ -22,17 +29,22 @@ def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "release" / "desktop"
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"Draftweaver-desktop-{commit}.zip"
-    subprocess.run(["git", "archive", "--format=zip", "--prefix=Draftweaver/", "-o", str(target), "HEAD"], cwd=ROOT, check=True)
+    subprocess.run(["git", "archive", "--format=zip", "--prefix=Draftweaver/", "-o", str(target), "HEAD", "--", *PATHS], cwd=ROOT, check=True)
     with zipfile.ZipFile(target) as z:
         names = z.namelist()
-        bad = [n for n in names if n.lower().endswith(FORBIDDEN) or "secret" in n.lower() and not n.endswith(".py")]
-        bad = [n for n in bad if not n.endswith(("secrets/README.md", ".example.toml"))]
-        for required in ("Draftweaver/Install Draftweaver.cmd", "Draftweaver/riftlab/Launch Draftweaver.cmd", "Draftweaver/riftlab/package-lock.json"):
-            if required not in names:
-                target.unlink(); sys.exit(f"Missing {required}")
-    if bad:
+        bad = [n for n in names if n.lower().endswith(FORBIDDEN)]
+        for n in names:
+            if n.endswith("/"):
+                continue
+            data = z.read(n)
+            hits = [m.group(0) for p in SECRET_TEXT for m in p.finditer(data) if m.group(0) not in ALLOWED]
+            if hits:
+                bad.append(n)
+        missing = [r for r in ("Draftweaver/Install Draftweaver.cmd", "Draftweaver/riftlab/Launch Draftweaver.cmd",
+                               "Draftweaver/riftlab/package-lock.json", "Draftweaver/pyproject.toml") if r not in names]
+    if bad or missing:
         target.unlink()
-        sys.exit("Refusing: sensitive-looking files are tracked: " + ", ".join(bad))
+        sys.exit("Refusing: " + "; ".join([f"sensitive: {n}" for n in bad] + [f"missing: {n}" for n in missing]))
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     (out / (target.name + ".sha256")).write_text(f"{digest}  {target.name}\n")
     print(f"{target}  {target.stat().st_size // 1024} KiB  sha256 {digest}")
