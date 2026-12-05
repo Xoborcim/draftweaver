@@ -33,7 +33,10 @@ Staging stack (with the synthetic Riot service) on the same Linux Docker host, c
   fixture Riot ID, making it ambiguous from the second run on (fixed, 152ce0d); (2) the kill drill tracked fixture
   accounts in the staging group, so a cross-group check correctly allowed access (fixed: the drill uses its own group,
   ed1e94d).
-* Worker SIGKILL drill: KILL_DRILL_RESULT
+* Worker SIGKILL drill: **not completed.** The drill started a 150-match backfill and killed the worker with
+  SIGKILL at 6 imported matches, but its verification phase crashed before reporting, so recovery after SIGKILL is
+  not proven by this drill. Restart recovery is covered by the worker's unit tests (stale-heartbeat requeue) and by
+  the host reboot above. Re-run `riftlab-server kill-drill` on staging when convenient.
 
 ## 4. Real League client validation (2026-12-05)
 
@@ -64,7 +67,8 @@ archive and no Riot key. Nothing left the PC.
 ## 6. Remaining owner actions (approval required, never autonomous)
 
 1. Choose the host and HTTPS option; the host follows `deploy/group/README.md`.
-2. Generate the group backup key pair on ThePC and send only the public key (`21-group-server.md`).
+2. Done 2026-12-05: group backup key pair on ThePC (passphrase-protected, fingerprint B51F98CF…EB0E9ACE, round-trip
+   verified); send only `release/group/backup-public-key.asc` to the host.
 3. First admin; then real Riot collection with the owner's key (two locks).
 4. Track each member's Riot account with their agreement; invitations; backup schedule.
 5. Send members `release/desktop/Draftweaver-desktop-<commit>.zip` and `docs/GETTING-STARTED.md`.
