@@ -84,6 +84,9 @@ export function classifyApiError(status: number, body: any, retryAfter?: number)
   if (status === 403) return new RemoteError("forbidden", message, extra);
   if (status === 404 && code === "no_data") return new RemoteError("no_data", message, extra);
   if (status === 404) return new RemoteError("not_found", message, extra);
+  // A route the app knows but the server lacks: the server runs an older Draftweaver version.
+  if (status === 405) return new RemoteError("invalid_request",
+    "The group server does not support this yet. Ask the server operator to update Draftweaver.", extra);
   if (status === 409) return new RemoteError("conflict", message, extra);
   if (status === 429) return new RemoteError("rate_limited", message, extra);
   if (status === 400 && code === "https_required") return new RemoteError("https_required", message, extra);

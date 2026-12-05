@@ -145,6 +145,7 @@ test("network and API failures become specific diagnoses", () => {
   assert.equal(classifyApiError(401, { error: { code: "invalid_token", reason: "device_revoked" } }).kind, "device_revoked");
   assert.equal(classifyApiError(401, { error: { code: "invalid_token", reason: "refresh_replay" } }).kind, "session_revoked");
   assert.equal(classifyApiError(401, { error: { code: "invalid_token" } }).kind, "signed_out");
+  assert.match(classifyApiError(405, { error: { code: "method_not_allowed", message: "Method not allowed." } }).message, /update Draftweaver/);
   assert.equal(classifyApiError(403, { error: { code: "password_change_required" } }).kind, "password_change_required");
   assert.equal(classifyApiError(429, { error: { code: "rate_limited" } }, 7).extra.retryAfter, 7);
 });
