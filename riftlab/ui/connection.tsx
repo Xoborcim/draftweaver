@@ -8,7 +8,6 @@ import { Link } from "./router";
 
 export const statusText = (c: Connection | null) => {
   if (!c || c.mode === "unset") return "Not set up";
-  if (c.mode === "standalone") return "Standalone";
   return ({ online: "Connected", connecting: "Connecting…", offline: "Server offline", signed_out: "Signed out", idle: "Idle" } as Record<string, string>)[c.status] ?? c.status;
 };
 
@@ -29,12 +28,12 @@ export function ConnectionBadge({ connection }: { connection: Connection | null 
   const state = mode === "connected" ? c!.status : mode;
   const stale = mode === "connected" && c!.status !== "online" && c!.lastRefresh != null;
   const old = mode === "connected" && c!.lastRefresh != null && now - c!.lastRefresh > STALE_MS;
-  const source = mode === "connected" ? (c!.selection ? `Server · ${c!.selection.riotId}` : "Server") : mode === "standalone" ? "Local archive" : "Not set up";
+  const source = mode === "connected" ? (c!.selection ? `Server · ${c!.selection.riotId}` : "Server") : "Not set up";
   const title = mode === "connected"
     ? `Data source: ${c!.server?.origin ?? "server"}${c!.server?.insecureLoopback ? " (loopback, unencrypted — tunnel or development only)" : ""}\n`
       + `Last refresh: ${c!.lastRefresh ? dateTime(c!.lastRefresh) : "never"}`
-    : mode === "standalone" ? "Data source: the SQLite archive on this PC" : "Choose standalone or connected mode";
-  return <Link to="/connect" className={cls("conn-badge", "conn-" + state, stale && "stale")} title={title} data-testid="connection-badge" data-state={state} data-source={mode === "connected" ? "server" : mode === "standalone" ? "local" : "unset"}>
+    : "Set up your group's server";
+  return <Link to="/connect" className={cls("conn-badge", "conn-" + state, stale && "stale")} title={title} data-testid="connection-badge" data-state={state} data-source={mode === "connected" ? "server" : "unset"}>
     <i aria-hidden="true" /><span className="conn-status">{statusText(c)}</span>
     <span className="conn-source">{source}</span>
     {mode === "connected" && <span className={cls("conn-refresh", (stale || old) && "stale")} data-testid="last-refresh">
@@ -62,8 +61,7 @@ export function ConnectionBanner({ connection }: { connection: Connection | null
   if (c.status === "signed_out") {
     return <div className="conn-banner warn" role="status" data-testid="connection-banner" data-kind={notice?.kind ?? "signed_out"}>
       <strong>{notice?.title ?? "Signed out"}.</strong> {notice?.detail ?? "Sign in to see your group's data."}
-      <Link to="/connect" className="button small">Sign in</Link>
-      {c.localArchive && <button className="ghost small" onClick={() => connectionAction("standalone")}>Use standalone archive</button>}</div>;
+      <Link to="/connect" className="button small">Sign in</Link></div>;
   }
   const error = c.lastError;
   const wait = c.reconnect ? Math.max(0, Math.ceil((c.reconnect.at - now) / 1000)) : null;
@@ -73,7 +71,6 @@ export function ConnectionBanner({ connection }: { connection: Connection | null
     {wait != null ? <span className="fine"> Retrying in {wait}s (attempt {c.reconnect!.attempt} of {c.reconnect!.of}).</span>
       : <span className="fine"> Automatic retries stopped.</span>}
     <button className="small" onClick={() => connectionAction("reconnect")} data-testid="banner-reconnect">Reconnect now</button>
-    {c.localArchive && <button className="ghost small" onClick={() => connectionAction("standalone")} data-testid="banner-standalone">Use standalone archive</button>}
   </div>;
 }
 

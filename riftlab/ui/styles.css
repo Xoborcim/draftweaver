@@ -624,7 +624,6 @@ details summary { cursor: pointer; color: var(--text-2); font-size: 12.5px; marg
 .conn-badge .conn-refresh { color: var(--faint); }
 .conn-badge .conn-refresh.stale { color: var(--gold); }
 .conn-badge.conn-online i { background: var(--accent); }
-.conn-badge.conn-standalone i { background: var(--win); }
 .conn-badge.conn-connecting i { background: var(--gold); animation: pulse 1.2s infinite; }
 .conn-badge.conn-offline { border-color: #5b2e33; } .conn-badge.conn-offline i { background: var(--loss); }
 .conn-badge.conn-signed_out i, .conn-badge.conn-unset i { background: var(--gold); }

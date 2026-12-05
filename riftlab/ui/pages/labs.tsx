@@ -5,8 +5,8 @@ import {
   signed, useData, useToast, invalidate, connected, useConnection,
 } from "../core";
 
-/** Local-archive actions (indexing, exports, Riot lookups, role edits) only exist in standalone mode. */
-const LOCAL_ONLY = "Uses your local archive — available in standalone mode.";
+/** Local-archive actions (indexing, exports, Riot lookups, role edits) are not part of the group version. */
+const LOCAL_ONLY = "Uses a local archive, which the group version does not offer.";
 import { Link, routes, useCrumbs, useRouter } from "../router";
 
 const SERVER_ROUTES: Row = { NA1: "americas", BR1: "americas", LA1: "americas", LA2: "americas", EUW1: "europe", EUN1: "europe", TR1: "europe",
@@ -231,7 +231,7 @@ function RolePreferences({ member, onSaved }: { member?: Row; onSaved(): void })
   return <div className="role-prefs"><h3>Role preferences · {member.riot_id.split("#")[0]}<Info>Locks force the role in the configuration explorer; excluded roles are never assigned; preferred roles feed the preference component.</Info></h3>
     <div className="pref-grid">{ROLE_ORDER.map(r => <div key={r} className="pref"><RoleIcon role={r} />
       <Segmented label={ROLES[r] + " preference"} value={state[r] ?? ""} onChange={v => setState({ ...state, [r]: v })} options={[["", "Neutral"], ["prefer", "Prefer"], ["lock", "Lock"], ["exclude", "Exclude"]]} /></div>)}</div>
-    {isConnected ? <p className="fine">Role preferences are stored in your local archive. Try changes here for the configuration explorer; saving them is available in standalone mode.</p>
+    {isConnected ? <p className="fine">Try role preferences here for the configuration explorer; they are not saved.</p>
       : <button onClick={save}>Save role preferences</button>}</div>;
 }
 
@@ -306,8 +306,8 @@ function Friends({ people, catalog, queue, days }: { people: Row[]; catalog: Row
     post("/team", { riot_id: riot, platform, region: SERVER_ROUTES[platform] }).then(r => { toast(r.riot_id + " registered."); setRiot(""); invalidate("/team"); catalog.refresh(); }).catch(e => toast(e.message));
   };
   if (isConnected) return <Panel title="Tracked accounts in this group">
-    <p className="fine">Tracked accounts are managed by your group administrator (Administration → Tracked accounts). Syncing, exports and rank
-      refreshes run on the server or in standalone mode; this PC never calls the Riot API while connected.</p>
+    <p className="fine">Tracked accounts are managed by your group administrator (Administration → Tracked accounts). Syncing and rank
+      refreshes run on the server; this PC never calls the Riot API.</p>
     <DataTable rows={people} columns={[
       { key: "a", label: "Account", render: (p: Row) => <b>{p.riot_id}</b> },
       { key: "r", label: "Official rank observation", render: (p: Row) => p.official_ranks?.length ? p.official_ranks.map((r: Row) => `${r.queue_id === 420 ? "Solo" : "Flex"} ${r.tier} ${r.division} · ${dateText(r.observed_at_ms)}`).join(", ") : <Missing>Unavailable</Missing> }]} />

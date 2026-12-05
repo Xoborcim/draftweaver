@@ -2,14 +2,14 @@
  *
  * The renderer asks for data by the paths it always used (``/analytics?queue=420``, ``/matches/NA1_1`` …). That path
  * set is the shared, provider-neutral data contract and the response shapes are the shared typed models: both
- * providers return exactly what the standalone desktop returns, and the analytics are computed by the same Python
- * functions in both cases (locally by the desktop backend, remotely by the server's desktop views).
+ * server returns exactly the shapes the screens expect, computed by the same Python functions as the local backend.
  *
- * * Local provider: the existing loopback Python backend and SQLite archive (standalone mode).
- * * Remote provider: the authenticated server API for the selected group and League account (connected mode).
+ * * Local backend: private desktop data only (workspace bookmarks, notes, favourites and preferences, training, live
+ *   collection, overlay, Data Dragon assets); it never leaves this PC.
+ * * Remote provider: the authenticated server API for the selected group and League account; all match data.
  *
- * Private desktop data (workspace bookmarks, notes, favourites and preferences, training, live collection, overlay,
- * Data Dragon assets) always stays with the local backend, in both modes. A remote failure is reported as such:
+ * There is no standalone mode: without a server connection, match data is not available. A remote failure is reported
+ * as such:
  * the remote provider never answers with local analytics instead. */
 
 import { RemoteError } from "./diagnostics.ts";
@@ -25,23 +25,21 @@ export type Context = {
 
 /** Always served by the local backend: private to this PC, never sent to the server. */
 const PRIVATE = /^\/(?:workspace|training|live|assets|health)(?:[/?]|$)/;
-/** Standalone-only features: they need the local archive or the local Riot key. */
-const STANDALONE_ONLY: [RegExp, string][] = [
+/** Local-archive features that the group version does not offer. */
+const NOT_OFFERED: [RegExp, string][] = [
   [/^\/players(?:[/?]|$)/, "Player profiles and the players index are built from your local archive."],
   [/^\/history(?:[/?]|$)/, "The raw roster view reads your local archive."],
   [/^\/duo\/(?:discover|export)$/, "Teammate indexing and exports use your local archive."],
   [/^\/team\/export$/, "Team exports use your local archive."],
   [/^\/exports$/, "Archive exports use your local archive."],
   [/^\/team\/[^/?]+\/(?:roles|rank)$/, "Role preferences and rank refreshes change your local archive (and use your Riot key)."],
-  [/^\/sync(?:\/cancel)?$/, "Collection runs on the server in connected mode; this PC never calls the Riot API then."],
+  [/^\/sync(?:\/cancel)?$/, "Collection runs on the group server; this PC never calls the Riot API."],
   [/^\/derived\/status$/, "Derivation status belongs to the local archive."],
 ];
 
-export function sourceOf(request: Request, connected: boolean): Source {
+export function sourceOf(request: Request): Source {
   if (PRIVATE.test(request.path) || request.path === "/settings?scope=local") return "private";
-  if (!connected) return "local";
-  if (request.method === "GET" && request.path === "/sync") return "private";  // local job state (idle when connected)
-  if (request.path.startsWith("/settings")) return "server";
+  if (request.method === "GET" && request.path === "/sync") return "private";  // local job state (always idle)
   return "server";
 }
 
@@ -59,10 +57,10 @@ const pick = (search: URLSearchParams, keys: string[], extra: Record<string, str
 };
 const FILTERS = ["queue", "role", "champion", "patch", "since_ms", "until_ms"];
 
-/** Route one renderer request in connected mode. Returns the standalone-shaped payload. */
+/** Route one renderer request to the server. */
 export async function remoteProvider(request: Request, context: Context): Promise<any> {
   const { method, path } = request;
-  for (const [pattern, why] of STANDALONE_ONLY) if (pattern.test(path.split("?")[0])) throw unavailable(why);
+  for (const [pattern, why] of NOT_OFFERED) if (pattern.test(path.split("?")[0])) throw unavailable(why);
   const selection = context.selection;
   if (!selection) throw new RemoteError("not_found", "No tracked League account is selected. Group administrators add accounts under Administration › Tracked accounts.");
   const base = `/v1/groups/${encodeURIComponent(selection.group)}/accounts/${encodeURIComponent(selection.account)}`;
@@ -84,7 +82,7 @@ export async function remoteProvider(request: Request, context: Context): Promis
   }
   if (method === "GET" && route === "/analytics") return data(views + "/analytics" + pick(search, FILTERS));
   if (method === "GET" && route === "/matches") {
-    if (search.get("block_id")) throw unavailable("Training blocks are private to this PC; filter by block in standalone mode.");
+    if (search.get("block_id")) throw unavailable("Training blocks are private to this PC and cannot filter server matches.");
     const workspace = await context.local("GET", "/workspace").catch(() => ({ bookmarks: [] }));
     const marks = new Set<string>((workspace.bookmarks ?? []).map((row: any) => row.match_id));
     let ids: string | undefined;
@@ -132,7 +130,7 @@ export async function remoteProvider(request: Request, context: Context): Promis
   if (method === "GET" && route === "/team/groups") return (await data(base + "/team" + pick(search, ["queue", "days"]))).groups;
   if (method === "GET" && route === "/team/pairs") return data(views + "/team/pairs" + pick(search, ["left", "right", "queue", "days"]));
   if (method === "POST" && route === "/team/explore") return data(views + "/team/explore", request.body, "POST");
-  if (method === "POST" && route === "/team") throw unavailable("Tracked accounts are managed by your group administrator in connected mode.");
+  if (method === "POST" && route === "/team") throw unavailable("Tracked accounts are managed by your group administrator.");
   const member = route.match(/^\/team\/([^/]+)$/);
   if (method === "GET" && member) {
     return data(views + "/team/members/" + encodeURIComponent(decodeURIComponent(member[1])) + pick(search, ["queue", "days", "mode", "cohort"]));

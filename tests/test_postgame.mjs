@@ -84,7 +84,7 @@ test("watcher reports once, follows the request, and holds the notification whil
   assert.equal(ready.matchId, "NA1_42");
 });
 
-test("watcher does nothing when disabled, offline or in standalone mode", async () => {
+test("watcher does nothing when disabled, or offline", async () => {
   for (const h of [harness({ prefs: { enabled: false, notify: true, autoOpen: false } }), harness({ status: "offline" })]) {
     await h.watcher.tick();
     assert.equal(h.posted.length, 0);

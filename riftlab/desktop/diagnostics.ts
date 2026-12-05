@@ -96,7 +96,7 @@ export function classifyApiError(status: number, body: any, retryAfter?: number)
 }
 
 export const DIAGNOSES: Record<string, Omit<Diagnosis, "kind">> = {
-  invalid_address: { title: "Invalid server address", detail: "Check the address your group administrator gave you.", hint: "It looks like https://name.your-tailnet.ts.net" },
+  invalid_address: { title: "Invalid server address", detail: "Check the address your group administrator gave you.", hint: "It looks like https://draftweaver.example.com" },
   https_required: { title: "HTTPS required", detail: "Draftweaver only connects to remote servers over HTTPS with a valid certificate." },
   loopback_opt_in: { title: "Unencrypted loopback is off", detail: "Plain HTTP is only allowed to this PC, and only after you enable it for development or an SSH tunnel." },
   tailscale_disconnected: { title: "Tailscale disconnected", detail: "The server uses a Tailscale address. Connect Tailscale on this PC, then reconnect.", hint: "Draftweaver does not install or configure Tailscale." },
@@ -115,7 +115,7 @@ export const DIAGNOSES: Record<string, Omit<Diagnosis, "kind">> = {
   account_suspended: { title: "Account suspended", detail: "Your account is suspended. Contact your group administrator." },
   membership_removed: { title: "No longer a group member", detail: "You were removed from this group, or it no longer exists. Its data was cleared from this window." },
   offline: { title: "Server offline", detail: "The server cannot be reached right now." },
-  unavailable: { title: "Not available when connected", detail: "This screen needs your local archive. Switch to standalone mode to use it." },
+  unavailable: { title: "Not available", detail: "This feature needs a local match archive, which the group version does not use." },
 };
 
 export function diagnose(error: { kind: ErrorKind; message?: string }): Diagnosis {

@@ -45,32 +45,15 @@ export function ConnectPage() {
   return <div className="page connect-page" data-testid="connect-page">
     {c.mode === "unset" && <div className="setup-intro" data-testid="first-launch">
       <h1>Welcome to Draftweaver</h1>
-      <p>Use Draftweaver on its own with the match archive on this PC, or connect to your group's Draftweaver server to see the
-        analytics it keeps for your group. You can switch at any time; private data (notes, bookmarks, training, overlay
-        and League client settings) always stays on this PC.</p>
+      <p>Connect to your group's Draftweaver server to see the analytics it keeps for your group. Enter the address your
+        administrator gave you below. Private data (notes, bookmarks, training, overlay and League client settings) always
+        stays on this PC.</p>
     </div>}
     <div className="grid2">
       <ServerPanel connection={c} />
-      {c.mode === "connected" && c.server ? <SessionPanel connection={c} /> : <ModePanel connection={c} />}
+      {c.mode === "connected" && c.server && <SessionPanel connection={c} />}
     </div>
-    {c.mode === "connected" && c.server && <ModePanel connection={c} />}
   </div>;
-}
-
-function ModePanel({ connection: c }: { connection: Connection }) {
-  const { busy, error, run } = useAction();
-  return <Panel title="Mode">
-    <p className="fine">Current: <strong data-testid="mode">{c.mode === "connected" ? "Connected to a server" : c.mode === "standalone" ? "Standalone (local archive)" : "Not chosen yet"}</strong></p>
-    <p className="fine">Standalone mode reads the SQLite archive on this PC and uses no server.
-      {c.localArchive ? "" : " No local archive was found yet; you can still choose standalone and import one later."}</p>
-    <div className="row-actions">
-      <button className={c.mode === "standalone" ? "ghost" : ""} disabled={busy || c.mode === "standalone"} data-testid="use-standalone"
-        onClick={() => run(() => connectionAction("standalone"))}>Use standalone mode</button>
-      {c.server && c.mode !== "connected" && <button className="ghost" disabled={busy} data-testid="use-connected"
-        onClick={() => run(() => connectionAction("connected"))}>Connect to {c.server.origin}</button>}
-    </div>
-    <Diagnostic diagnosis={error} />
-  </Panel>;
 }
 
 function ServerPanel({ connection: c }: { connection: Connection }) {
@@ -90,7 +73,7 @@ function ServerPanel({ connection: c }: { connection: Connection }) {
     <form className="stack" onSubmit={e => { e.preventDefault(); changing && !confirm ? setConfirm(true) : save(); }}>
       <label className="field block"><span>Server address</span>
         <input data-testid="server-address" value={address} onChange={e => { setAddress(e.target.value); setResult(null); }}
-          placeholder="https://draftweaver.your-tailnet.ts.net" spellCheck={false} autoComplete="off" /></label>
+          placeholder="https://draftweaver.example.com" spellCheck={false} autoComplete="off" /></label>
       <label className="check"><input type="checkbox" data-testid="allow-loopback" checked={loopback} onChange={e => setLoopback(e.target.checked)} />
         Allow unencrypted HTTP to this PC only (127.0.0.1 — SSH tunnel or local development)</label>
       <p className="fine">Remote servers must use HTTPS with a valid certificate. Draftweaver never turns certificate checks off.</p>
@@ -238,7 +221,7 @@ function IdentityPanel({ connection: c, local }: { connection: Connection; local
   const player = live.data?.session?.player ?? live.data?.session?.riot_id ?? null;
   return <Panel title="Who is who" info="Draftweaver keeps these identities separate. Switching the viewed account never changes which League client the overlay and live collection use.">
     <dl className="facts" data-testid="identities">
-      <dt>Draftweaver user</dt><dd data-testid="identity-user">{c.user ? `${c.user.display_name} (@${c.user.username})` : "Not signed in (standalone)"}</dd>
+      <dt>Draftweaver user</dt><dd data-testid="identity-user">{c.user ? `${c.user.display_name} (@${c.user.username})` : "Not signed in"}</dd>
       <dt>Viewed analytics account</dt><dd data-testid="identity-viewed">{c.mode === "connected" ? c.selection?.riotId ?? "None selected" : local?.riot_id ?? "Local archive account"}
         <span className="badge soft">{c.mode === "connected" ? "server data" : "local archive"}</span></dd>
       <dt>Your claimed accounts</dt><dd>{c.claims.length ? c.claims.map(cl => <span key={cl.id} className="tag" title={ownership(cl.status, cl.status === "verified" ? "admin_approved" : null)}>
@@ -510,6 +493,5 @@ export function ServerDataPage() {
         <dl className="facts"><dt>Account</dt><dd>{coverage.data.account}</dd><dt>Archived matches</dt><dd>{coverage.data.discovered ?? 0}</dd>
           <dt>Oldest</dt><dd>{coverage.data.oldest_match ?? "—"}</dd><dt>Newest</dt><dd>{coverage.data.newest_match ?? "—"}</dd></dl>}
     </Panel>
-    {c?.localArchive && <p className="fine">To collect into your own local archive, switch to standalone mode on the Connection page.</p>}
   </div>;
 }

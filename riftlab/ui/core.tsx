@@ -34,7 +34,7 @@ export const remote = (method: string, path: string, body?: unknown) => window.r
 export const connectionAction = (action: string, args?: Row) => window.riftlab.connectionAction(action, args).then(unwrap);
 
 export type Connection = {
-  mode: "unset" | "standalone" | "connected"; status: "idle" | "connecting" | "online" | "offline" | "signed_out"; generation: number;
+  mode: "unset" | "connected"; status: "idle" | "connecting" | "online" | "offline" | "signed_out"; generation: number;
   server: { origin: string; insecureLoopback: boolean; tailnet: boolean; compat: Row | null } | null;
   user: { id: string; username: string; display_name: string; password_change_required: boolean; device_id: string } | null;
   groups: { id: string; name: string; role: string }[]; group: { id: string; name: string; role: string } | null; role: string | null;
@@ -277,9 +277,7 @@ export function Failure({ error, retry, kind }: { error: string; retry?: () => v
     <strong>{title}</strong><p>{error}</p>
     <div className="row-actions">
       {family === "offline" && <button onClick={() => connectionAction("reconnect").then(() => retry?.()).catch(() => undefined)}>Reconnect</button>}
-      {family === "offline" && conn?.localArchive && <button className="ghost" onClick={() => connectionAction("standalone")}>Use standalone archive</button>}
       {family === "unauthorized" && !["forbidden", "membership_removed", "account_suspended"].includes(kind ?? "") && <button onClick={() => go("/connect")}>Sign in</button>}
-      {family === "unavailable" && conn?.localArchive && <button className="ghost" onClick={() => connectionAction("standalone")}>Switch to standalone mode</button>}
       {(family === "error" || family === "busy" || family === "missing") && retry && <button onClick={retry}>Try again</button>}
     </div></div>;
 }

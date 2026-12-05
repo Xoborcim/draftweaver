@@ -253,12 +253,11 @@ test("the vault stores only ciphertext, scoped per server, and refuses without O
 });
 
 // ------------------------------------------------------------------------------------------ providers
-test("private data stays local in both modes; standalone-only screens are reported, never substituted", async () => {
+test("private data stays local; local-archive screens are reported, never substituted", async () => {
   for (const path of ["/workspace", "/training", "/live/state", "/live/overlay", "/assets/meta", "/health"]) {
-    assert.equal(sourceOf({ method: "GET", path }, true), "private", path);
+    assert.equal(sourceOf({ method: "GET", path }), "private", path);
   }
-  assert.equal(sourceOf({ method: "GET", path: "/analytics" }, true), "server");
-  assert.equal(sourceOf({ method: "GET", path: "/analytics" }, false), "local");
+  assert.equal(sourceOf({ method: "GET", path: "/analytics" }), "server");
   const localCalls = [];
   const context = { selection: { group: "g", account: "a", riotId: "Owner#TEST" },
     local: async (m, p) => { localCalls.push(p); return { bookmarks: [{ match_id: "NA1_2" }], favorites: [] }; },
@@ -471,21 +470,24 @@ test("connection loss goes offline with bounded backoff, and reconnection restor
   assert.ok((await m.data("GET", "/analytics")).data);
 });
 
-test("standalone mode uses the local backend and keeps the server session for later", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "rl-standalone-"));
-  const server = fakeServer();
-  const { m, calls } = manager(directory, server);
+test("there is no standalone mode: match data needs the server, and an old standalone setup returns to its server", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "rl-no-standalone-"));
+  const { m, calls } = manager(directory, fakeServer());
   await m.init();
-  await m.setServer("https://riftlab.test", false);
-  await m.login("alice", "correct horse battery 42");
-  await m.useStandalone();
-  const before = server.s.log.length;
-  const local = await m.data("GET", "/analytics?queue=420");
-  assert.deepEqual(local, { data: { local: "/analytics?queue=420" }, source: "local" });
-  assert.equal(server.s.log.length, before, "standalone mode makes no server calls");
-  assert.ok(calls.includes("GET /analytics?queue=420"));
-  await m.useConnected();
-  assert.equal(m.state().status, "online");
+  assert.equal(m.state().mode, "unset");
+  await assert.rejects(m.data("GET", "/analytics?queue=420"), e => e.kind === "signed_out");
+  assert.ok(!calls.includes("GET /analytics?queue=420"), "never answered from the local archive");
+  assert.ok((await m.data("GET", "/workspace")).data, "private data still works");
+
+  const old = mkdtempSync(join(tmpdir(), "rl-was-standalone-"));
+  writeFileSync(join(old, "connection.json"), JSON.stringify({ version: 1, mode: "standalone", server: { origin: "https://riftlab.test", allowLoopbackHttp: false }, devices: {}, selections: {} }));
+  const again = manager(old, fakeServer()).m;
+  await again.init();
+  assert.equal(again.state().mode, "connected");
+  writeFileSync(join(old, "connection.json"), JSON.stringify({ version: 1, mode: "standalone", server: null, devices: {}, selections: {} }));
+  const bare = manager(old, fakeServer()).m;
+  await bare.init();
+  assert.equal(bare.state().mode, "unset");
 });
 
 test("password change signs in again with the new password; the old refresh token is dead", async () => {

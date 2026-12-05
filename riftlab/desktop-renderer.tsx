@@ -80,8 +80,8 @@ function Sidebar({ collapsed, toggle, settings }: { collapsed: boolean; toggle()
       {group.items.filter(([, , to]) => visible(to)).map(([icon, label, to]) => <Link key={to} to={to} className={cls("nav-item", active(to) && "active")} title={collapsed ? label : undefined}>
         <Icon name={icon} /><span>{label}</span></Link>)}</div>)}</nav>
     {isConnected && connection ? <ContextSelectors connection={connection} collapsed={collapsed} /> :
-    <div className="account" title={settings?.database}><div className="avatar">{settings?.riot_id?.slice(0, 2) ?? "RL"}</div>
-      {!collapsed && <div><strong>{settings?.riot_id ?? "Draftweaver"}</strong><small>{settings?.found ? "Local archive connected" : "Archive unavailable"}</small></div>}</div>}
+    <div className="account"><div className="avatar">DW</div>
+      {!collapsed && <div><strong>Draftweaver</strong><small>Not connected to a server</small></div>}</div>}
   </aside>;
 }
 

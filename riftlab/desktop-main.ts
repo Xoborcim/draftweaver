@@ -104,7 +104,7 @@ async function request(method: string, path: string, data?: unknown) {
 
 /* ------------------------------------------------------------------------------------------ connected mode
  * The main process owns the server connection. Tokens never reach the renderer: it sees connection state, data in
- * the standalone shapes, and (for account and administration screens) the server's JSON responses. */
+ * the shapes the screens expect, and (for account and administration screens) the server's JSON responses. */
 let connection: ConnectionManager | undefined;
 
 // Remote traffic uses its own network session: no shared cookies or cache with the windows, Chromium certificate
@@ -267,7 +267,6 @@ ipcMain.handle("riftlab:connection-action", async (event, action: string, args: 
         text(args.displayName, 48), text(args.password, 128)) };
       case "password": return { ok: true, data: await connection.changePassword(text(args.current, 128), text(args.next, 128)) };
       case "logout": return { ok: true, data: await connection.logout() };
-      case "standalone": return { ok: true, data: await connection.useStandalone() };
       case "connected": return { ok: true, data: await connection.useConnected() };
       case "select": return { ok: true, data: await connection.select(text(args.group, 48), args.account ? text(args.account, 48) : undefined) };
       case "reconnect": return { ok: true, data: await connection.reconnect() };

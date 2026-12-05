@@ -4,9 +4,9 @@ backend) against a real synthetic RiftLab server on 127.0.0.1.
     .venv/Scripts/python.exe tests/e2e/run_m4_electron.py [--out DIR] [--only PHASE,...] [--server http://127.0.0.1:PORT]
 
 Phases:
-  providers    first launch, standalone mode, server setup, sign-in, every migrated screen against both providers,
+  providers    first launch (no standalone mode), server setup, sign-in, every migrated screen on the server,
                account switching, account and administration screens, renderer isolation probes
-  lifecycle    restart with a saved session, device revoked from another device, API stopped, standalone fallback,
+  lifecycle    restart with a saved session, device revoked from another device, API stopped (no local fallback),
                API restored and reconnect
   invitation   invitation registration, logout, safe server change
   diagnostics  unreachable, invalid address, HTTPS required, incompatible server, untrusted / pinned / expired /
@@ -261,10 +261,10 @@ def phase_providers(base: Path, server: Server, facts: dict):
         {"do": "waitFor", "name": "first-launch", "selector": "[data-testid=first-launch]", "timeout": 30000},
         {"do": "state", "name": "state:first"},
         {"do": "screenshot", "file": "01-first-launch.png"},
-        {"do": "click", "name": "choose-standalone", "selector": "[data-testid=use-standalone]"},
-        {"do": "waitFor", "selector": "[data-testid=connection-badge][data-source=local]", "timeout": 10000},
-        *visit("standalone", facts),
-        {"do": "metrics", "name": "metrics:standalone"},
+        {"do": "dom", "name": "no-standalone", "code": "!document.querySelector('[data-testid=use-standalone]')"},
+        {"do": "route", "path": "/overview", "wait": 50},
+        {"do": "waitFor", "name": "unset:overview-stays-on-connect", "selector": "[data-testid=first-launch]", "timeout": 10000},
+        {"do": "screenshot", "file": "01b-unset-overview.png"},
         {"do": "route", "path": "/connect", "waitFor": "[data-testid=server-address]"},
         {"do": "fill", "selector": "[data-testid=server-address]", "value": server.url},
         {"do": "fill", "selector": "[data-testid=allow-loopback]", "value": False},
@@ -372,11 +372,7 @@ def phase_lifecycle(base: Path, server: Server, facts: dict):
         {"do": "screenshot", "file": "12-server-offline.png"},
         {"do": "route", "path": "/overview", "wait": 50},
         {"do": "dom", "name": "offline:overview", "code": PROBE},
-        {"do": "click", "name": "fallback", "selector": "[data-testid=banner-standalone]"},
-        {"do": "waitFor", "selector": "[data-testid=connection-badge][data-source=local]", "timeout": 10000},
-        {"do": "route", "path": "/overview", "wait": 50},
-        {"do": "dom", "name": "fallback:overview", "code": PROBE},
-        {"do": "screenshot", "file": "13-standalone-fallback.png"},
+        {"do": "dom", "name": "no-standalone-fallback", "code": "!document.querySelector('[data-testid=banner-standalone]')"},
         {"do": "signal", "signal": "start"},
         {"do": "awaitFile", "signal": "start", "timeout": 300000},
         {"do": "action", "name": "use-connected", "action": "useConnected"},
@@ -580,7 +576,7 @@ def main():
         server = Server(world, 0, external=args.server.rstrip("/"), stop_cmd=args.stop_cmd, start_cmd=args.start_cmd)
         facts = json.loads(args.world.read_text(encoding="utf-8"))
         world.mkdir(parents=True, exist_ok=True)
-        local_world = out / "local-world"   # the desktop's own standalone archive stays synthetic and local
+        local_world = out / "local-world"   # the desktop's local backend (private data only) stays synthetic
         if not (local_world / "world.json").exists():
             boot = Server(local_world, free_port()); boot.start(); boot.stop()
         local = json.loads((local_world / "world.json").read_text(encoding="utf-8"))

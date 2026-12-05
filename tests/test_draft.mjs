@@ -75,7 +75,7 @@ test("filters narrow the sample (queue and sampled ladder tier)", () => {
   assert.ok(aggregate(dataset, { cohort: "GOLD" }).total < all);
 });
 
-test("standalone local requests and the renderer share one allowlist (Insights included)", () => {
+test("local requests and the renderer share one allowlist (Insights included)", () => {
   assert.equal(dataRequestAllowed("GET", "/insights?role=MIDDLE"), true);
   assert.equal(dataRequestAllowed("GET", "/draft"), false, "the draft dataset never goes through the local backend");
 });

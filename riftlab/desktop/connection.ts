@@ -1,4 +1,4 @@
-/** Connection manager: the desktop's connected/standalone state, owned by the Electron main process.
+/** Connection manager: the desktop's server connection state, owned by the Electron main process.
  *
  * Persists only non-secret configuration (mode, server origin, the loopback opt-in, the device id the server
  * assigned, the last selected group and account per server user). Session material goes to the SessionVault.
@@ -13,7 +13,7 @@ import { remoteProvider, type Selection, sourceOf } from "./provider.ts";
 import { type Device, type FetchLike, RemoteClient } from "./remote.ts";
 import { SessionVault } from "./vault.ts";
 
-export type Mode = "unset" | "standalone" | "connected";
+export type Mode = "unset" | "connected";
 export type Status = "idle" | "connecting" | "online" | "offline" | "signed_out";
 
 type Config = {
@@ -84,7 +84,8 @@ export class ConnectionManager {
       if (parsed?.version !== 1) return empty;
       const server = parsed.server && parseServerAddress(parsed.server.origin, { allowLoopbackHttp: !!parsed.server.allowLoopbackHttp });
       return { ...empty, ...parsed, server: server && server.ok ? { origin: server.origin, allowLoopbackHttp: !!parsed.server.allowLoopbackHttp } : null,
-        mode: ["unset", "standalone", "connected"].includes(parsed.mode) ? parsed.mode : "unset" };
+        // Standalone mode was removed: a former standalone setup with a saved server goes back to it.
+        mode: parsed.mode === "connected" || (parsed.mode === "standalone" && parsed.server) ? "connected" : "unset" };
     } catch { return empty; }
   }
 
@@ -361,16 +362,6 @@ export class ConnectionManager {
     return this.state();
   }
 
-  async useStandalone() {
-    this.client?.cancelAll();
-    this.stopReconnect();
-    this.config.mode = "standalone";
-    this.write();
-    this.status = "idle";
-    this.changed(true);
-    return this.state();
-  }
-
   async useConnected() {
     if (!this.config.server) throw new RemoteError("invalid_address", "Set up the server address first.");
     this.config.mode = "connected";
@@ -421,13 +412,14 @@ export class ConnectionManager {
 
   /** A renderer data request: private data locally, analytics from the active provider. */
   async data(method: string, path: string, body?: unknown) {
-    const source = sourceOf({ method, path }, this.connected);
+    const source = sourceOf({ method, path });
     if (source !== "server") return { data: await this.deps.local(method, path, body), source };
+    if (!this.connected) throw new RemoteError("signed_out", "Connect to your group's Draftweaver server first (Connection page).");
     const generation = this.generation;
     const client = this.requireClient();
     // Offline first: a saved session that could not be resumed because the server is unreachable is not "signed out".
     if (this.status === "offline") throw new RemoteError("offline", this.lastError?.detail ?? "The server cannot be reached right now.");
-    if (!client.signedIn) throw new RemoteError("signed_out", "Sign in to the server, or switch to standalone mode.");
+    if (!client.signedIn) throw new RemoteError("signed_out", "Sign in to your group's Draftweaver server.");
     try {
       const data = await remoteProvider({ method, path, body }, {
         selection: this.selection, local: this.deps.local,
