@@ -1,5 +1,11 @@
 # RiftLab
 
+## Draftweaver private group setup
+
+If you're hosting the group server, download `Draftweaver-v1.0-server-handoff.zip` and open `HOST-SETUP.md` inside it. If you're joining the group on Windows, download the desktop installer ZIP and `GETTING-STARTED.md`, then ask the group owner for the server URL and your invitation code. [Draftweaver releases](https://github.com/Xoborcim/draftweaver/releases)
+
+## Local archive development
+
 RiftLab is a local League of Legends archive and analytics desktop app for 134340#Mog on NA1. The default profile is ADC and Support, with Jhin, Ashe and experimental ADC Sivir. Riot credentials stay in the Python backend and Windows Credential Manager.
 
 ## Launch the Windows desktop app
