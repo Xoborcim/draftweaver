@@ -642,11 +642,11 @@ import subprocess
 import tarfile
 
 
-def build_package_into(directory):
+def build_package_into(directory, target="staging"):
     spec = importlib.util.spec_from_file_location("build_package", ROOT / "deploy" / "build_package.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.main(directory) == 0
+    assert module.main(directory, target=target) == 0
     archives = list(Path(directory).glob("*.tar.gz"))
     assert len(archives) == 1
     return archives[0]
@@ -678,3 +678,20 @@ def test_clean_extraction_creates_reports_directory(tmp_path):
     assert (staging / "reports").is_dir()
     if os.name == "posix":
         assert stat.S_IMODE((staging / "reports").stat().st_mode) == 0o700
+
+
+def test_group_package_carries_the_group_stack_and_nothing_from_staging(tmp_path):
+    archive = build_package_into(tmp_path / "out", target="group")
+    with tarfile.open(archive) as tar:
+        names = tar.getnames()
+        modes = {m.name: m.mode for m in tar.getmembers()}
+        compose = tar.extractfile("draftweaver-group/deploy/group/compose.group.yml").read().decode()
+        env = tar.extractfile("draftweaver-group/deploy/group/group.env").read().decode()
+    assert all(name.startswith("draftweaver-group/") for name in names)
+    for required in ("compose.group.yml", "group.env", "init-group-secrets.sh", "set-riot-key.sh", "README.md"):
+        assert f"draftweaver-group/deploy/group/{required}" in names, required
+    assert modes["draftweaver-group/deploy/group/set-riot-key.sh"] == 0o755
+    assert not any("deploy/staging" in name or "group-secrets/" in name or name.endswith("group.ids.env") for name in names)
+    assert "mock-riot" not in compose and chr(13) not in compose
+    # Shipped safe: real collection off, HTTPS required behind one trusted proxy.
+    assert "RIFTLAB_RIOT_COLLECTION=disabled" in env and "RIFTLAB_REQUIRE_HTTPS=1" in env

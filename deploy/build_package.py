@@ -1,8 +1,9 @@
-"""Build the self-contained staging deployment package (run on the development PC).
+"""Build a self-contained server deployment package (run on the development PC).
 
-    .venv\\Scripts\\python.exe deploy\\build_package.py
+    .venv\\Scripts\\python.exe deploy\\build_package.py            # staging (synthetic data only)
+    .venv\\Scripts\\python.exe deploy\\build_package.py --group    # the group server (real users)
 
-Output: ``release/staging/draftweaver-staging-<version>-<commit>.tar.gz`` plus ``.sha256``. The archive contains
+Output: ``release/<target>/draftweaver-<target>-<version>-<commit>.tar.gz`` plus ``.sha256``. The archive contains
 only allowlisted source, deployment and documentation files. Before writing anything it audits every file and refuses
 to build if it finds credentials, archives, databases, exports, real match IDs or PUUID-like identifiers.
 """
@@ -22,15 +23,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from riftlab.server import SERVER_VERSION  # noqa: E402
 
-PREFIX = "draftweaver-staging"
-INCLUDE = [
-    "pyproject.toml", "README.md", ".dockerignore", ".gitattributes",
-    "riftlab/**/*.py", "riftlab/certs/riotgames.pem", "deploy/requirements/*.txt", "deploy/requirements/*.in",
-    "deploy/Dockerfile", "deploy/staging/compose.staging.yml", "deploy/staging/staging.env",
-    "deploy/staging/*.sh", "deploy/staging/README.md", "docs/selfhosted/*.md",
-]
+COMMON = ["pyproject.toml", "README.md", ".dockerignore", ".gitattributes",
+          "riftlab/**/*.py", "riftlab/certs/riotgames.pem", "deploy/requirements/*.txt", "deploy/requirements/*.in",
+          "deploy/Dockerfile", "docs/selfhosted/*.md"]
+TARGETS = {
+    "staging": COMMON + ["deploy/staging/compose.staging.yml", "deploy/staging/staging.env", "deploy/staging/*.sh",
+                         "deploy/staging/README.md"],
+    "group": COMMON + ["deploy/group/compose.group.yml", "deploy/group/group.env", "deploy/group/*.sh",
+                       "deploy/group/README.md"],
+}
 EXCLUDE_PARTS = {"__pycache__", "node_modules", "dist", "ui", "staging-secrets", "staging-backups", "staging-imports",
-                 "staging-config", "reports", "secrets"}
+                 "staging-config", "reports", "secrets", "group-secrets", "group-backups", "group-imports",
+                 "group-config"}
 FORBIDDEN_SUFFIXES = {".sqlite3", ".sqlite", ".db", ".parquet", ".zip", ".csv", ".dpapi", ".key", ".env.local", ".pyc", ".gpg", ".asc", ".dump"}
 LF_SUFFIXES = {".sh", ".yml", ".yaml", ".env", ".py", ".md", ".toml", ".pem", ""}
 AUDIT = {
@@ -46,9 +50,9 @@ AUDIT = {
 ALLOWED_MATCHES = {"RGAPI-11111111-2222-3333-4444-555555555555"}
 
 
-def collect():
+def collect(target="staging"):
     files = set()
-    for pattern in INCLUDE:
+    for pattern in TARGETS[target]:
         for path in ROOT.glob(pattern):
             relative = path.relative_to(ROOT)
             if path.is_file() and not EXCLUDE_PARTS.intersection(relative.parts):
@@ -77,8 +81,8 @@ def payload(relative):
     return data
 
 
-def main(out_dir=None):
-    files = collect()
+def main(out_dir=None, target="staging"):
+    files = collect(target)
     problems = audit(files)
     if problems:
         print("Package audit FAILED; nothing written:")
@@ -86,8 +90,9 @@ def main(out_dir=None):
         return 1
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "nogit"
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip())
-    name = f"{PREFIX}-{SERVER_VERSION}-{commit}{'-dirty' if dirty else ''}"
-    out_dir = Path(out_dir) if out_dir else ROOT / "release" / "staging"
+    prefix = f"draftweaver-{target}"
+    name = f"{prefix}-{SERVER_VERSION}-{commit}{'-dirty' if dirty else ''}"
+    out_dir = Path(out_dir) if out_dir else ROOT / "release" / target
     out_dir.mkdir(parents=True, exist_ok=True)
     archive = out_dir / f"{name}.tar.gz"
     manifest = []
@@ -96,12 +101,12 @@ def main(out_dir=None):
         for relative in files:
             data = payload(relative)
             manifest.append(f"{hashlib.sha256(data).hexdigest()}  {relative.as_posix()}")
-            info = tarfile.TarInfo(f"{PREFIX}/{relative.as_posix()}")
+            info = tarfile.TarInfo(f"{prefix}/{relative.as_posix()}")
             info.size, info.mtime = len(data), mtime
             info.mode = 0o755 if relative.suffix == ".sh" else 0o644
             tar.addfile(info, io.BytesIO(data))
         sums = ("\n".join(manifest) + "\n").encode()
-        info = tarfile.TarInfo(f"{PREFIX}/SHA256SUMS")
+        info = tarfile.TarInfo(f"{prefix}/SHA256SUMS")
         info.size, info.mtime, info.mode = len(sums), mtime, 0o644
         tar.addfile(info, io.BytesIO(sums))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -112,4 +117,4 @@ def main(out_dir=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(target="group" if "--group" in sys.argv[1:] else "staging"))

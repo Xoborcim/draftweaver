@@ -519,5 +519,53 @@ def schedule_periodic(worker):
     return queued
 
 
+def resolve_account(worker, job):
+    """Resolve a group admin's requested Riot ID with Account-V1 and start tracking it (operator-approved).
+
+    Runs only in the worker (the only holder of the Riot key) and only while collection is active. The placeholder
+    request becomes the tracked account; if the PUUID is already known, that account is tracked instead and the
+    placeholder is closed. A first ``recent`` synchronization is queued."""
+    from riftlab.server.auth import audit, operator
+    from riftlab.server.worker import Terminal
+    payload = job["payload"] or {}
+    a, ga = schema.league_accounts, schema.group_league_accounts
+    with worker.database.read() as connection:
+        request = connection.execute(select(a.c.id, a.c.public_id, a.c.riot_id, a.c.region)
+                                     .select_from(ga.join(a, a.c.id == ga.c.account_id))
+                                     .where(ga.c.group_id == int(payload.get("group_id", 0)),
+                                            a.c.id == int(payload.get("account_id", 0)),
+                                            ga.c.status == "requested")).first()
+    if request is None:
+        raise Terminal("not_found", "No pending account request with that id.")
+    name, _, tag = (request.riot_id or "").partition("#")
+    group_id = int(payload["group_id"])
+
+    def body(ctx, api, _acct):
+        found = api.account_by_riot_id(request.region, name, tag, priority=PRIORITY["recent"])
+        if found is None:
+            raise Terminal("riot_id_unknown", "Riot has no account with that Riot ID; check the spelling and tag.")
+        with ctx.database.transaction() as connection:
+            now = utcnow()
+            existing = connection.execute(select(a.c.id, a.c.public_id).where(
+                a.c.puuid == found["puuid"], a.c.region == request.region)).first()
+            if existing is None:
+                connection.execute(update(a).where(a.c.id == request.id).values(
+                    puuid=found["puuid"], riot_id=found["riot_id"], source="riot", updated_at=now))
+                target, ref = request.id, request.public_id
+            else:
+                connection.execute(update(ga).where(ga.c.group_id == group_id, ga.c.account_id == request.id)
+                                   .values(status="removed", updated_at=now))
+                target, ref = existing.id, existing.public_id
+            operator._seen_name(connection, target, found["riot_id"], now)
+            operator._track(connection, group_id, target, ref, now)
+            audit.record(connection, "account.resolved", group=group_id, target_kind="account", target_ref=ref,
+                         details={"via": "account-v1"})
+            ctx.database.enqueue(connection, "sync_account", {"account_id": target, "mode": "recent"},
+                                 priority=PRIORITY["recent"], dedupe_key=f"refresh:{target}")
+        return ctx.result(account=ref, merged=existing is not None)
+
+    return run(worker, job, body, account_id=None)
+
+
 HANDLERS = {"sync_account": sync_account, "sync_timelines": sync_timelines, "sync_backfill": sync_backfill,
-            "sync_derive": sync_derive}
+            "sync_derive": sync_derive, "resolve_account": resolve_account}

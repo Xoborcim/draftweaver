@@ -39,7 +39,10 @@ for _name in ("httpx", "httpcore"):
 ROUTES = ("americas", "europe", "asia", "sea")
 MATCH_ID = re.compile(r"^[A-Z0-9]{2,6}_[0-9]{1,15}$")
 PUUID = re.compile(r"^[A-Za-z0-9_-]{40,100}$")
-MAX_BYTES = {"ids": 64 * 1024, "detail": 4 * 1024 * 1024, "timeline": 24 * 1024 * 1024}
+MAX_BYTES = {"ids": 64 * 1024, "detail": 4 * 1024 * 1024, "timeline": 24 * 1024 * 1024, "account": 16 * 1024}
+# Riot ID parts: no separators, path or control characters; generous lengths (Riot: name 3-16, tag 3-5).
+RIOT_NAME = re.compile(r"^[^#/\\?%\x00-\x1f]{1,32}$")
+RIOT_TAG = re.compile(r"^[^#/\\?%\x00-\x1f\s]{1,5}$")
 ACTIVATION_KEY = "riot_collection_live"
 MOCK_TOKEN = "mock-token-not-a-riot-key"
 SHORT_WAIT = 2.0
@@ -193,6 +196,26 @@ class RiotApi:
                 or len(set(ids)) != len(ids):
             raise IntegrityFailure("ids: response is not a list of match IDs.")
         return ids
+
+    def account_by_riot_id(self, routing, game_name, tag_line, *, priority=2):
+        """Account-V1: the PUUID and canonical Riot ID for ``game_name#tag_line``. Used once per account, when an
+        operator approves tracking a group member's account. Returns None when Riot has no such account."""
+        if not RIOT_NAME.match(game_name or "") or not RIOT_TAG.match(tag_line or ""):
+            raise IntegrityFailure("account: invalid Riot ID.")
+        try:
+            raw = self._get(routing, "account", f"/riot/account/v1/accounts/by-riot-id/{quote(game_name, safe='')}/"
+                                                 f"{quote(tag_line, safe='')}", priority=priority)
+        except NotFound:
+            return None
+        try:
+            import json
+            body = json.loads(raw)
+        except ValueError:
+            raise IntegrityFailure("account: response is not JSON.") from None
+        if not isinstance(body, dict) or not PUUID.match(str(body.get("puuid", ""))) \
+                or not isinstance(body.get("gameName"), str) or not isinstance(body.get("tagLine"), str):
+            raise IntegrityFailure("account: unexpected response.")
+        return {"puuid": body["puuid"], "riot_id": f"{body['gameName']}#{body['tagLine']}"}
 
     def detail(self, routing, match_id, *, priority=3):
         if not MATCH_ID.match(match_id):

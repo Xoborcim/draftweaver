@@ -1,0 +1,46 @@
+# Getting started with Draftweaver (group members)
+
+Draftweaver is your group's League of Legends analysis app. It runs on your Windows PC and reads the group's
+match data from the group server over Tailscale. You do not need a Riot API key.
+
+## What you need
+
+* Windows 10 or 11.
+* [Python](https://www.python.org/downloads/) 3.11 or newer (during setup, tick **Add python.exe to PATH**).
+* [Node.js](https://nodejs.org/) 22 LTS or newer.
+* Tailscale, signed in to the group's network (your administrator invites you).
+* From your administrator: the Draftweaver zip, the server address, and a one-time **invitation code**.
+
+## Install (once)
+
+1. Unzip `Draftweaver-desktop-….zip` somewhere permanent, for example `Documents\Draftweaver`.
+2. Double-click **Install Draftweaver.cmd** in that folder. It takes a few minutes and puts a **Draftweaver**
+   shortcut on your desktop.
+
+## First start
+
+1. Open Draftweaver from the desktop shortcut.
+2. On the welcome screen, enter the server address you were given.
+3. Choose **I have an invitation**, then enter the code, a username, a display name and a password.
+   The code works once. Your password is never stored on the PC; the sign-in is kept encrypted with Windows.
+4. Open **Account › My League accounts** and claim your Riot account from the list (your administrator adds it
+   to the server first). Your games appear after the next synchronisation.
+
+## Everyday use
+
+* **Overview**: recent form, goals and what to work on.
+* **Match history**: every stored game with a full breakdown, including team contribution.
+* **Community** and member profiles: the group's members and their stored games.
+* **Labs**: Duo Lab, Team Lab (pick who is available tonight) and Draft Buddy (planning only, not during
+  champion select).
+
+## Updating
+
+Unzip the new release over the old folder and run **Install Draftweaver.cmd** again. Your sign-in and settings
+are kept (they live in your Windows profile, not in the app folder).
+
+## Problems
+
+* **Server offline / Tailscale disconnected**: open Tailscale and check you are signed in.
+* **Invitation not accepted**: codes are single-use and expire; ask your administrator for a new one.
+* **Install failed**: make sure Python and Node.js are installed, then run the installer again.

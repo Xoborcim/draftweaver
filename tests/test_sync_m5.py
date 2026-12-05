@@ -815,3 +815,76 @@ def test_live_activation_is_a_separate_audited_operator_step(database, capsys):
     assert "sync.live_activated" in events and "sync.live_deactivated" in events
     output = capsys.readouterr().out
     assert "RGAPI" not in output and "puuid" not in output.lower()
+
+
+# ---------------------------------------------------------------------------------------------- Account-V1 resolution
+def _request(sync, riot_id):
+    response = sync.call("POST", f"/v1/groups/{sync.group}/accounts",
+                         json={"riot_id": riot_id, "region": "americas", "platform": "na1"})
+    assert response.status_code == 201, response.text
+    with sync.database.read() as connection:
+        return connection.execute(select(schema.league_accounts.c.id, schema.group_league_accounts.c.group_id)
+                                  .select_from(schema.league_accounts.join(schema.group_league_accounts))
+                                  .where(schema.league_accounts.c.public_id == response.json()["id"])).first()
+
+
+def _resolve(sync, row):
+    with sync.database.transaction() as connection:
+        sync.database.enqueue(connection, "resolve_account", {"group_id": row.group_id, "account_id": row.id},
+                              priority=2, dedupe_key=f"resolve:{row.id}")
+
+
+def test_requested_riot_id_is_resolved_once_tracked_and_synchronized(sync):
+    name, puuid = fixtures.FRIENDS[1]                     # appears in synthetic matches but is not tracked yet
+    row = _request(sync, f"{name.upper()}#test")          # case differs from Riot's canonical form
+    _resolve(sync, row)
+    sync.drain()
+    account_calls = sum(n for (method, _), n in sync.mock.requests.items() if method == "account")
+    assert account_calls == 1
+    with sync.database.read() as connection:
+        a = connection.execute(select(schema.league_accounts).where(schema.league_accounts.c.id == row.id)).mappings().one()
+        status = connection.execute(select(schema.group_league_accounts.c.status).where(
+            schema.group_league_accounts.c.account_id == row.id)).scalar()
+    assert a["puuid"] == puuid and a["riot_id"] == f"{name}#TEST" and a["source"] == "riot" and status == "tracked"
+    assert [j["state"] for j in sync.jobs(kind="resolve_account")] == ["done"]
+    assert any(j["state"] == "done" and j["payload"]["account_id"] == row.id for j in sync.jobs(kind="sync_account"))
+    assert sync.discovered(puuid) > 0
+
+
+def test_request_for_an_already_tracked_puuid_merges_and_closes_the_placeholder(sync):
+    name, puuid = fixtures.FRIENDS[0]                     # already tracked by the fixture
+    row = _request(sync, f"{name}#TEST")
+    _resolve(sync, row)
+    sync.drain()
+    with sync.database.read() as connection:
+        placeholder = connection.execute(select(schema.group_league_accounts.c.status).where(
+            schema.group_league_accounts.c.account_id == row.id)).scalar()
+        holders = connection.execute(select(func.count()).select_from(schema.league_accounts)
+                                     .where(schema.league_accounts.c.puuid == puuid)).scalar()
+    assert placeholder == "removed" and holders == 1
+    assert sync.jobs(kind="resolve_account")[0]["result"]["merged"] is True
+
+
+def test_unknown_riot_id_fails_clearly_and_leaves_the_request_pending(sync):
+    row = _request(sync, "Nobody Here#NOPE")
+    _resolve(sync, row)
+    sync.drain()
+    job = sync.jobs(kind="resolve_account")[0]
+    assert job["state"] == "failed" and "riot_id_unknown" in json.dumps(job, default=str)
+    with sync.database.read() as connection:
+        assert connection.execute(select(schema.group_league_accounts.c.status).where(
+            schema.group_league_accounts.c.account_id == row.id)).scalar() == "requested"
+
+
+def test_resolution_never_runs_while_collection_is_disabled(database):
+    env = Sync(database)
+    try:
+        row = _request(env, f"{fixtures.FRIENDS[2][0]}#TEST")
+        env.worker = Worker(worker_config(database, riot_collection="disabled"), database)
+        env.worker.riot_transport = env.mock.transport()
+        _resolve(env, row)
+        env.drain()
+        assert sum(env.mock.requests.values()) == 0
+        assert env.jobs(kind="resolve_account")[0]["state"] == "failed"
+    finally:
+        env.world.client.close()

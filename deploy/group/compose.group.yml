@@ -1,0 +1,144 @@
+# Draftweaver GROUP server: the private server for the friend group (real users, real matches).
+# Derived from the accepted staging stack (deploy/staging/compose.staging.yml): same images, hardening and limits;
+# no synthetic Riot service, no test jobs. Everything is namespaced "draftweaver-group".
+# Run from this directory:
+#   docker compose -p draftweaver-group -f compose.group.yml --env-file group.env --env-file group.ids.env up -d
+#
+# Real Riot collection has TWO locks: RIFTLAB_RIOT_COLLECTION=live in group.env AND the operator command
+# `riftlab-server sync activate-live --yes --approved-by <name>`. group.env ships with collection "disabled".
+name: draftweaver-group
+
+x-server: &server
+  image: draftweaver-group-server:${GROUP_IMAGE_TAG:-1.0.0}
+  build:
+    context: ../..
+    dockerfile: deploy/Dockerfile
+    args:
+      RIFTLAB_UID: ${RIFTLAB_UID:?missing RIFTLAB_UID - run ./init-group-secrets.sh}
+      RIFTLAB_GID: ${RIFTLAB_GID:?missing RIFTLAB_GID - run ./init-group-secrets.sh}
+  user: "${RIFTLAB_UID:?missing RIFTLAB_UID - run ./init-group-secrets.sh}:${RIFTLAB_GID:?missing RIFTLAB_GID - run ./init-group-secrets.sh}"
+  env_file: group.env
+  environment:
+    RIFTLAB_DB_HOST: postgres
+    RIFTLAB_SECRETS_DIR: /run/secrets
+    RIFTLAB_DATA_DIR: /data
+    RIFTLAB_ENVIRONMENT: production
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  stop_grace_period: 30s
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: draftweaver-group-postgres
+    environment:
+      POSTGRES_USER: riftlab
+      POSTGRES_DB: riftlab
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=384MB", "-c", "work_mem=8MB",
+              "-c", "maintenance_work_mem=64MB", "-c", "max_connections=40", "-c", "max_worker_processes=2",
+              "-c", "max_parallel_workers=1", "-c", "max_parallel_workers_per_gather=1", "-c", "wal_compression=on"]
+    secrets: [postgres_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]                                   # internal only; no published port
+    mem_limit: ${GROUP_POSTGRES_MEM:-1g}
+    cpus: ${GROUP_POSTGRES_CPUS:-1.0}
+    shm_size: 128mb
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U riftlab -d riftlab"], interval: 10s, timeout: 5s, retries: 6 }
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+  migrate:
+    <<: *server
+    container_name: draftweaver-group-migrate
+    command: ["migrate"]
+    secrets: [postgres_password]
+    networks: [backend]
+    restart: "no"
+    mem_limit: 256m
+    depends_on: { postgres: { condition: service_healthy } }
+
+  api:
+    <<: *server
+    container_name: draftweaver-group-api
+    command: ["api", "--host", "0.0.0.0", "--port", "8443"]
+    # Loopback only. Friends reach it through `tailscale serve` (HTTPS with the tailnet certificate), which connects
+    # to this port; the API then sees the edge network gateway as the peer (GROUP_EDGE_GATEWAY, trusted in group.env).
+    ports: ["127.0.0.1:${GROUP_PORT:-8774}:8443"]
+    secrets: [postgres_password, token_pepper]          # never the Riot key
+    networks: [backend, edge]
+    mem_limit: ${GROUP_API_MEM:-512m}
+    cpus: ${GROUP_API_CPUS:-0.5}
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *server
+    container_name: draftweaver-group-worker
+    command: ["worker"]
+    secrets: [postgres_password, riot_api_key]          # the only service that receives the Riot key
+    networks: [backend, egress]                           # egress: Riot and Data Dragon (used only when live is activated)
+    environment: &groupenv
+      RIFTLAB_DB_HOST: postgres
+      RIFTLAB_SECRETS_DIR: /run/secrets
+      RIFTLAB_DATA_DIR: /data
+      RIFTLAB_ENVIRONMENT: production
+      RIFTLAB_BACKUP_DIR: /backups
+      RIFTLAB_BACKUP_PUBLIC_KEY: /run/config/backup-public-key.asc   # PUBLIC key only; the private key stays off-server
+      RIFTLAB_IMPORT_DIR: /imports
+      RIFTLAB_WORK_DIR: /work
+    volumes:
+      - workerdata:/data
+      - ${GROUP_BACKUP_DIR:-./group-backups}:/backups     # encrypted recovery points only
+      - ./group-imports:/imports:ro                       # archives offered for import (only with approval)
+      - ./group-config:/run/config:ro                     # non-secret configuration (backup public key)
+    tmpfs:
+      - "/tmp"
+      - "/work:size=${GROUP_WORK_TMPFS:-384m},uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0700"
+    mem_limit: ${GROUP_WORKER_MEM:-512m}
+    cpus: ${GROUP_WORKER_CPUS:-1.0}
+    healthcheck: { test: ["CMD", "riftlab-server", "worker-check"], interval: 30s, timeout: 10s, start_period: 30s, retries: 3 }
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  tools:                                                  # one-off operator commands (auth, sync, backup)
+    <<: *server
+    container_name: draftweaver-group-tools
+    profiles: [tools]
+    restart: "no"
+    entrypoint: ["sh", "-c"]
+    command: ["riftlab-server --help"]
+    secrets: [postgres_password]                        # never the token pepper or the Riot key
+    networks: [backend]
+    environment: *groupenv
+    volumes:
+      - ${GROUP_BACKUP_DIR:-./group-backups}:/backups
+      - ./group-imports:/imports:ro
+      - ./group-config:/run/config:ro
+    tmpfs:
+      - "/tmp"
+      - "/work:size=512m,uid=${RIFTLAB_UID},gid=${RIFTLAB_GID},mode=0750"
+    mem_limit: ${GROUP_TOOLS_MEM:-768m}
+
+networks:
+  backend: { name: draftweaver-group-backend, internal: true }
+  edge:
+    name: draftweaver-group-edge
+    ipam: { config: [{ subnet: "${GROUP_EDGE_SUBNET:-172.31.250.0/24}", gateway: "${GROUP_EDGE_GATEWAY:-172.31.250.1}" }] }
+  egress: { name: draftweaver-group-egress }
+
+volumes:
+  pgdata: { name: draftweaver-group-pgdata }
+  workerdata: { name: draftweaver-group-workerdata }
+
+secrets:
+  postgres_password: { file: ./group-secrets/postgres_password }
+  token_pepper: { file: ./group-secrets/token_pepper }
+  riot_api_key: { file: ./group-secrets/riot_api_key }

@@ -6,3 +6,4 @@ Dockerfile text eol=lf
 
 # Vendored Draftweaver engine and dataset: byte-exact (hashes pinned in tests/test_draft.mjs)
 riftlab/draft/** -text
+*.cmd text eol=crlf

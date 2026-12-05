@@ -67,3 +67,11 @@ deploy/.env.tmp
 
 # M4 Electron E2E run output (synthetic, regenerated per run)
 tests/e2e/out/
+# Group server: secrets, identity, backups, imports and reports stay on the homelab only
+deploy/group/group-secrets/
+deploy/group/group-backups/
+deploy/group/group-imports/
+deploy/group/group-config/
+deploy/group/reports/
+deploy/group/group.ids.env
+!deploy/group/init-group-secrets.sh

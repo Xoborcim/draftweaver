@@ -12,7 +12,13 @@ Status legend: ✅ done and verified · 🟡 partial · ⬜ not started · ⛔ b
 Activating real Riot collection · new collection categories · production deployment · attaching real archives to
 production · real friend invitations · production credentials or keys · Tailscale policy changes · unrelated homelab
 services · destructive operations on real data · purchases · scope changes · features awaiting Riot compliance
-confirmation (live champion-select recommendations, any rank- or MMR-like rating).
+confirmation (any rank- or MMR-like rating).
+
+**Owner decisions, 2026-12-04:** there is no public production release. The group server on the homelab
+(docs/selfhosted/21-group-server.md) is the only real deployment. Riot confirmed Draft Buddy is fine, so the live
+champion-select gate can be lifted (live reading of champion select is still to be built). The owner asked for the
+group server to be prepared; real collection, tracking members' accounts, invitations, Tailscale serve and backup
+scheduling remain the owner's steps.
 
 ## Requirements checklist
 
@@ -23,17 +29,17 @@ confirmation (live champion-select recommendations, any rank- or MMR-like rating
 | C | Match Explorer | 🟡 | Overview, scoreboard, timeline, builds, laning, coaching and map exist. Add an objectives panel and teammate contribution (depends on F) |
 | D | Community page and group overview | ✅ | 3121ffb: group-scoped `/v1/groups/{g}/community`, members without League data, external players apart, deduplicated recent activity and totals. 10 tests on both engines; real-Electron screenshots |
 | E | Member profiles and comparisons | ✅ | 3121ffb: member page with accounts, official dated rank only, links into analytics/Duo/Team; explicit scope notice (viewer vs viewed profile vs local League account) |
-| F | Relative Contribution Score | 🟡 | Design in docs/rcs and feature interfaces in sync/features.py. A composite score ships only if it passes validation; otherwise individual dimensions are shown |
-| G | Role Performance Profiles | ⬜ | Shrinkage toward the role baseline; intervals; sample sizes |
-| H | Opponent-adjusted laning | ⬜ | Match and timeline variables only (no ranks). Held-out evaluation; fall back to raw metrics if it fails |
+| F | Relative Contribution Score | ✅ | 781468e + review fixes: gating checks (enough data, weight sensitivity, outcome direction); passes on the real archive (319 matches; winners minus losers 6.6). docs/rcs §12 |
+| G | Role Performance Profiles | ✅ | 1852ee3 + review fixes: baselines exclude the owner; shrinkage, intervals, sample labels; Analytics › Roles |
+| H | Opponent-adjusted laning | ✅ | oa-2 (review fixes): split by match, leave-one-match-out, owner excluded. Real archive: gold@10 R² 0.035, CS@10 0.063 vs 0.000 held-out; shown next to raw values |
 | I | Duo Lab improvements, link from profiles | 🟡 | Exists. Add with/without-teammate comparisons and resource-allocation patterns, and open it from a profile |
-| J | Team Lab five-player planning | 🟡 | Role assignment exists. Add lineup selection from the registered group, with explanations and confidence |
-| K | Draft Buddy integrating the recovered engine and the 25k dataset (with provenance) | 🟡 | Engine vendored byte-identical, dataset bundled with pinned SHA-256 (draft/PROVENANCE.md); manual planning page with stale-patch notice and live gate; tests/test_draft.mjs; real-Electron check. Remaining: team (five-role) planning view, independent review |
+| J | Team Lab five-player planning | ✅ | b54dcc9, 3fbf564: choose who is available (5–9), every lineup and role assignment tested, bench shown. Next: use role profiles |
+| K | Draft Buddy integrating the recovered engine and the 25k dataset (with provenance) | 🟡 | Manual planning shipped (095865c, d45d3cf, reviewed). Riot cleared live use (2026-12-04): live champion-select reading still to be built |
 | L | Adaptive coaching | ✅ | 09fd7fe: recurring patterns with Wilson lower bound > 1/3 (≥10 games), changes with Welch t intervals (false-positive rate ≤7% in simulation), goals suggested from the player's own distribution |
 | M | Post-game experience | ✅ | 17325b5: summary, above/below usual (n≥8), up to 3 next-game priorities from missed goals and repeated patterns, team shares |
 | N | Live collector and overlay preserved | 🟡 | Real-game validation awaits authorization |
-| O | Coherent UX under the Draftweaver identity | ⬜ | Rename user-facing "RiftLab", remove development wording, check window sizes |
-| P | Production readiness (installer, releases, images, deployment, backups, monitoring, onboarding, administration docs) | 🟡 | Locks and backups done. Installer (M6 plan), prebuilt images, runbooks still to do |
+| O | Coherent UX under the Draftweaver identity | ✅ | 65dea47: Draftweaver identity across the desktop app; Launch Draftweaver.cmd |
+| P | Production readiness (installer, releases, images, deployment, backups, monitoring, onboarding, administration docs) | 🟡 | Install Draftweaver.cmd and docs/GETTING-STARTED.md for members; deploy/build_desktop_zip.py (committed files only); deploy/group/ and the go-live runbook (21); Account-V1 resolution for requested Riot IDs (worker-only, tested). Remaining: prebuilt images, homelab dry run of the group stack |
 
 ## Increment order
 

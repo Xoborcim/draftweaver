@@ -161,6 +161,12 @@ def main(argv=None):
     live_on.add_argument("--approved-by", required=True, help="Who approved activation (recorded in the audit log)")
     live_on.add_argument("--yes", action="store_true", help="Confirm; without it nothing changes")
     sy_commands.add_parser("deactivate-live", help="Stop real Riot collection immediately (queued jobs wait, nothing is lost)")
+    resolve = sy_commands.add_parser("resolve-request", help="Approve a group admin's Riot ID request: the worker looks it up "
+                                     "with Riot (Account-V1) and starts tracking it (needs active collection)")
+    resolve.add_argument("--group", required=True)
+    target = resolve.add_mutually_exclusive_group(required=True)
+    target.add_argument("--riot-id", help="The requested Riot ID (Name#TAG, any case)")
+    target.add_argument("--account", help="The request id")
     mock = commands.add_parser("mock-riot", help="Serve the synthetic Riot API for staging (never real data, never a real key)")
     mock.add_argument("--host", default="0.0.0.0")
     mock.add_argument("--port", type=int, default=8099)
@@ -495,9 +501,6 @@ def _auth(args, database):
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
 
 def _sync_command(args, config, database):
     """Operator controls for M5 collection. Activation is a deliberate, audited step separate from configuration:
@@ -534,6 +537,29 @@ def _sync_command(args, config, database):
             audit.record(connection, "sync.live_activated", details={"approved_by": args.approved_by})
         print(json.dumps({"activated": True, "mode": riot_api.collection_mode(config, database)}))
         return 0
+    if args.sync_command == "resolve-request":
+        mode = riot_api.collection_mode(config, database)
+        if mode not in ("live", "mock"):
+            print(json.dumps({"queued": False, "reason": f"Riot collection is not active ({mode})"}))
+            return 2
+        a, ga, g = schema.league_accounts, schema.group_league_accounts, schema.auth_groups
+        with database.transaction() as connection:
+            rows = [r for r in connection.execute(
+                select(a.c.id, a.c.public_id, a.c.riot_id, ga.c.group_id)
+                .select_from(ga.join(a, a.c.id == ga.c.account_id).join(g, g.c.id == ga.c.group_id))
+                .where(g.c.public_id == args.group, ga.c.status == "requested")).all()
+                    if (args.account and r.public_id == args.account)
+                    or (args.riot_id and (r.riot_id or "").casefold() == args.riot_id.strip().casefold())]
+            row = rows[0] if len(rows) == 1 else None
+            if row is None:
+                print(json.dumps({"queued": False, "reason": "no single pending request in this group matches"}))
+                return 2
+            job_id, created = database.enqueue(connection, "resolve_account", {"group_id": row.group_id, "account_id": row.id},
+                                               priority=2, dedupe_key=f"resolve:{row.id}")
+            audit.record(connection, "account.resolve_requested", group=row.group_id, target_kind="account",
+                         target_ref=row.public_id, details={"via": "cli"})
+        print(json.dumps({"queued": True, "job": job_id, "created": created}))
+        return 0
     if args.sync_command == "deactivate-live":
         with database.transaction() as connection:
             connection.execute(delete(schema.server_settings).where(
@@ -542,3 +568,7 @@ def _sync_command(args, config, database):
         print(json.dumps({"activated": False, "mode": riot_api.collection_mode(config, database)}))
         return 0
     return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

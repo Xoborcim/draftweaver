@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 import json
+from urllib.parse import unquote
 import random
 import threading
 import time
@@ -31,7 +32,7 @@ from riftlab.server import fixtures
 from riftlab.server.sync.riot_api import MOCK_TOKEN
 
 APP_LIMITS = ((20, 1), (100, 120))
-METHOD_LIMITS = {"ids": ((2000, 10),), "detail": ((2000, 10),), "timeline": ((2000, 10),)}
+METHOD_LIMITS = {"ids": ((2000, 10),), "detail": ((2000, 10),), "timeline": ((2000, 10),), "account": ((1000, 60),)}
 NEW_GAME_BASE = 900_000
 
 
@@ -133,9 +134,11 @@ class MockRiot:
         self.tokens[request.headers.get("X-Riot-Token", "")] += 1
         if request.headers.get("X-Riot-Token") != MOCK_TOKEN:
             return httpx.Response(401, json={"status": {"message": "Unauthorized", "status_code": 401}})
-        if len(parts) < 5 or parts[1:4] != ["lol", "match", "v5"]:
+        if len(parts) == 8 and parts[1:6] == ["riot", "account", "v1", "accounts", "by-riot-id"]:
+            method, key = "account", (unquote(parts[6]), unquote(parts[7]))
+        elif len(parts) < 5 or parts[1:4] != ["lol", "match", "v5"]:
             return httpx.Response(404, json={"status": {"message": "Not found", "status_code": 404}})
-        if parts[4] == "matches" and len(parts) == 8 and parts[5] == "by-puuid" and parts[7] == "ids":
+        elif parts[4] == "matches" and len(parts) == 8 and parts[5] == "by-puuid" and parts[7] == "ids":
             method, key = "ids", parts[6]
         elif parts[4] == "matches" and len(parts) == 6:
             method, key = "detail", parts[5]
@@ -176,6 +179,14 @@ class MockRiot:
         return httpx.Response(200, headers={**headers, "Content-Type": "application/json"}, content=body)
 
     def _body(self, method, key, request, now):
+        if method == "account":  # synthetic Account-V1: any Riot ID seen in a synthetic match
+            name, tag = (part.casefold() for part in key)
+            for match in self.matches.values():
+                for player in json.loads(match["detail"])["info"]["participants"]:
+                    if (player.get("riotIdGameName") or "").casefold() == name and (player.get("riotIdTagline") or "").casefold() == tag:
+                        return json.dumps({"puuid": player["puuid"], "gameName": player["riotIdGameName"],
+                                           "tagLine": player["riotIdTagline"]}).encode()
+            return None
         if method == "ids":
             start = int(request.url.params.get("start", 0))
             count = int(request.url.params.get("count", 20))

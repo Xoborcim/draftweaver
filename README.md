@@ -15,7 +15,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-After setup, double-click **Launch RiftLab.cmd** inside the `riftlab` folder. Use **Application settings** to choose an existing archive if auto-detection does not find it. The app checks the standard local-data folder and a single matching Windows Store Python local-data folder. Enter the Riot key using **Set or replace Riot key**. The native dialog writes it to Windows Credential Manager. The older command-line `RIOT_API_KEY` path remains available for CLI users. [Desktop, analytics and Team Lab details](docs/phase2.md)
+After setup, double-click **Launch Draftweaver.cmd** inside the `riftlab` folder. Use **Application settings** to choose an existing archive if auto-detection does not find it. The app checks the standard local-data folder and a single matching Windows Store Python local-data folder. Enter the Riot key using **Set or replace Riot key**. The native dialog writes it to Windows Credential Manager. The older command-line `RIOT_API_KEY` path remains available for CLI users. [Desktop, analytics and Team Lab details](docs/phase2.md)
 
 Phase 2.5 adds a match explorer with seven-tab match pages, champion and player profiles, a patch-accurate Summoner’s Rift death map and map timeline, official Data Dragon assets cached for offline use, global search (Ctrl K), bookmarks, notes, records, an activity calendar and persistent global filters. [Phase 2.5 details](docs/phase2_5.md)
 
