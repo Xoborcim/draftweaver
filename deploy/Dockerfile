@@ -3,7 +3,7 @@
 # Identity: the runtime user is non-root and its UID/GID are build arguments. Build with the deployment user's
 # IDs (the owner of the 0600 secret files) so that fresh named volumes are created with matching ownership;
 # Compose also runs the containers with `user: ${RIFTLAB_UID}:${RIFTLAB_GID}`. The defaults are deliberately not
-# 1000 so a missing setting is obvious in preflight rather than silently matching one particular host.
+# 1000. The root Compose file uses 10001 with Docker-managed volumes and needs no matching host account or group.
 # Base image pinned by digest (python:3.13-slim, Debian 13, as built and accepted in M4 staging). Update it only through
 # the controlled dependency update process (docs/selfhosted/16-dependency-updates.md).
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
@@ -47,7 +47,8 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     && pip uninstall -y hatchling pathspec pluggy trove-classifiers tomlkit packaging >/dev/null \
     && pip check \
     && pip show riftlab >/dev/null \
-    && install -d -o "${RIFTLAB_UID}" -g "${RIFTLAB_GID}" -m 0750 /data /backups /work
+    && install -d -o "${RIFTLAB_UID}" -g "${RIFTLAB_GID}" -m 0750 /data /backups /work /run/config \
+        /run/draftweaver/database /run/draftweaver/api /run/draftweaver/worker
 USER ${RIFTLAB_UID}:${RIFTLAB_GID}
 EXPOSE 8443
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=4 CMD ["riftlab-server", "health"]

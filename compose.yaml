@@ -1,0 +1,163 @@
+name: draftweaver
+
+x-app: &app
+  image: draftweaver-server:1.0-compose
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile
+  user: "10001:10001"
+  environment: &app-env
+    RIFTLAB_DB_HOST: postgres
+    RIFTLAB_ENVIRONMENT: production
+    RIFTLAB_RIOT_COLLECTION: ${DRAFTWEAVER_COLLECTION:-disabled}
+    RIFTLAB_SYNC_PERIODIC_MINUTES: 30
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  init:
+    <<: *app
+    entrypoint: [python, -m, riftlab.server.container_init]
+    command: []
+    restart: "no"
+    network_mode: none
+    volumes:
+      - db-secrets:/run/draftweaver/database
+      - api-secrets:/run/draftweaver/api
+      - worker-secrets:/run/draftweaver/worker
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      POSTGRES_USER: riftlab
+      POSTGRES_DB: riftlab
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - db-secrets:/run/secrets:ro
+    networks: [data]
+    depends_on:
+      init: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, riftlab, -d, riftlab]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    <<: *app
+    command: [migrate]
+    restart: "no"
+    volumes:
+      - db-secrets:/run/secrets:ro
+    networks: [data]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    <<: *app
+    command: [api]
+    mem_limit: 512m
+    environment:
+      <<: *app-env
+      RIFTLAB_REQUIRE_HTTPS: "1"
+      RIFTLAB_TRUSTED_PROXIES: ${DRAFTWEAVER_PROXY_IP:-172.31.249.2}
+    volumes:
+      - api-secrets:/run/secrets:ro
+    networks: [data, edge]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  worker:
+    <<: *app
+    command: [worker]
+    mem_limit: 512m
+    environment: &worker-env
+      <<: *app-env
+      RIFTLAB_BACKUP_DIR: /backups
+      RIFTLAB_BACKUP_PUBLIC_KEY: /run/config/backup-public-key.asc
+      RIFTLAB_WORK_DIR: /work
+    volumes:
+      - worker-secrets:/run/secrets
+      - workerdata:/data
+      - backups:/backups
+      - group-config:/run/config
+    tmpfs:
+      - /tmp
+      - /work:size=384m,uid=10001,gid=10001,mode=0700
+    healthcheck:
+      test: [CMD, riftlab-server, worker-check]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+    networks: [data, egress]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  https:
+    image: caddy:2
+    restart: unless-stopped
+    mem_limit: 128m
+    command:
+      - caddy
+      - reverse-proxy
+      - --from
+      - https://${DRAFTWEAVER_HOST:?Set DRAFTWEAVER_HOST to your DNS name}
+      - --to
+      - api:8443
+      - --disable-redirects
+    ports:
+      - "443:443"
+    volumes:
+      - certificates:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        ipv4_address: ${DRAFTWEAVER_PROXY_IP:-172.31.249.2}
+    depends_on:
+      api: {condition: service_healthy}
+
+  tools:
+    <<: *app
+    profiles: [tools]
+    restart: "no"
+    mem_limit: 768m
+    command: [--help]
+    environment: *worker-env
+    volumes:
+      - db-secrets:/run/secrets:ro
+      - backups:/backups
+      - group-config:/run/config:ro
+    tmpfs:
+      - /tmp
+      - /work:size=384m,uid=10001,gid=10001,mode=0700
+    networks: [data]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+networks:
+  data:
+    internal: true
+  edge:
+    ipam:
+      config:
+        - subnet: ${DRAFTWEAVER_PROXY_SUBNET:-172.31.249.0/24}
+          # Keep Docker's dynamic addresses away from the trusted HTTPS endpoint.
+          ip_range: ${DRAFTWEAVER_PROXY_DYNAMIC_RANGE:-172.31.249.128/25}
+  egress: {}
+
+volumes:
+  db-secrets: {}
+  api-secrets: {}
+  worker-secrets: {}
+  pgdata: {}
+  workerdata: {}
+  group-config: {}
+  backups: {}
+  certificates: {}
+  caddy-config: {}

@@ -67,8 +67,8 @@ services:
     <<: *server
     container_name: draftweaver-group-api
     command: ["api", "--host", "0.0.0.0", "--port", "8443"]
-    # Loopback only. Friends reach it through `tailscale serve` (HTTPS with the tailnet certificate), which connects
-    # to this port; the API then sees the edge network gateway as the peer (GROUP_EDGE_GATEWAY, trusted in group.env).
+    # Loopback only. The host's HTTPS reverse proxy connects here; the API sees the edge network gateway
+    # as the peer (GROUP_EDGE_GATEWAY, trusted in group.env).
     ports: ["127.0.0.1:${GROUP_PORT:-8774}:8443"]
     secrets: [postgres_password, token_pepper]          # never the Riot key
     networks: [backend, edge]

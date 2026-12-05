@@ -1,4 +1,7 @@
-# Draftweaver group server: quick start for the host
+# Draftweaver group server: existing bind-mounted installations
+
+For a new installation, use the [root Docker Compose deployment](../../docs/COMPOSE.md). This guide applies to
+existing installations that use `deploy/group/compose.group.yml` and store configuration and secrets on the host.
 
 This package runs the private Draftweaver server for one friend group (7–9 people) with Docker. The full go-live
 procedure, with who does what and the rollback, is `docs/selfhosted/21-group-server.md`.
@@ -7,8 +10,7 @@ procedure, with who does what and the rollback, is `docs/selfhosted/21-group-ser
 
 * Linux with Docker Engine 24+ and the Compose plugin 2.20+ (`docker compose version`).
 * About 2.5 GB of RAM and 2 CPU cores for the stack; 10 GB of disk to start (match data grows slowly).
-* HTTPS in front of the API: **Tailscale** (recommended) or a **domain name with Caddy**. The desktop app refuses
-  plain HTTP and invalid certificates.
+* An HTTPS reverse proxy such as Caddy. The desktop app requires a valid certificate for the server address.
 * Run everything as an ordinary (non-root) user that is in the `docker` group.
 
 ## 1. Unpack and verify
@@ -56,19 +58,10 @@ $C config --quiet && $C up -d --no-build
 If `172.31.250.0/24` is already used on this host, change `GROUP_EDGE_SUBNET`, `GROUP_EDGE_GATEWAY` and
 `RIFTLAB_TRUSTED_PROXIES` in `group.env` together, then `$C up -d`.
 
-## 4. HTTPS (choose one)
+## 4. HTTPS
 
-**A. Tailscale (recommended: the server is reachable only by the group's devices).** Join this machine to the
-group's tailnet, then:
-
-```sh
-sudo tailscale serve --bg --https=443 http://127.0.0.1:8774
-```
-
-The server address for the app is `https://<machine>.<tailnet>.ts.net`.
-
-**B. A domain name with Caddy installed on this host.** Point a DNS name at the server, open ports 80 and 443, and
-use this `Caddyfile`; Caddy obtains the certificate itself:
+On a host that already runs Caddy, point a DNS name at the server and add this site to your Caddy configuration.
+Caddy obtains the certificate on its configured HTTP or HTTPS port.
 
 ```
 draftweaver.example.org {
@@ -76,10 +69,7 @@ draftweaver.example.org {
 }
 ```
 
-The API is then reachable from the internet. Registration is by invitation only, passwords are Argon2id and
-sign-in is rate limited, but Tailscale keeps the attack surface much smaller.
-
-Both options reach the API from the edge network gateway, which `group.env` trusts. **Check before inviting
+The proxy reaches the API through the edge network gateway, which `group.env` trusts. **Check before inviting
 anyone** (from any machine that can reach the address):
 
 ```sh

@@ -1,14 +1,13 @@
 # Getting started with Draftweaver (group members)
 
 Draftweaver is your group's League of Legends analysis app. It runs on your Windows PC and reads the group's
-match data from the group server over Tailscale. You do not need a Riot API key.
+match data from the group server over HTTPS. You do not need a Riot API key.
 
 ## What you need
 
 * Windows 10 or 11.
 * [Python](https://www.python.org/downloads/) 3.11 or newer (during setup, tick **Add python.exe to PATH**).
 * [Node.js](https://nodejs.org/) 22 LTS or newer.
-* Tailscale, signed in to the group's network (your administrator invites you).
 * From your administrator: the Draftweaver zip, the server address, and a one-time **invitation code**.
 
 ## Install (once)
@@ -43,6 +42,6 @@ are kept (they live in your Windows profile, not in the app folder).
 
 ## Problems
 
-* **Server offline / Tailscale disconnected**: open Tailscale and check you are signed in.
+* **Server offline**: check that the HTTPS server address is correct and contact the host if it is unreachable.
 * **Invitation not accepted**: codes are single-use and expire; ask your administrator for a new one.
 * **Install failed**: make sure Python and Node.js are installed, then run the installer again.

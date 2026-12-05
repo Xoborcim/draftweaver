@@ -1,18 +1,27 @@
 # Draftweaver (RiftLab)
 
-Draftweaver is a private League of Legends archive and analytics app. The group server runs on **Linux** with Docker and PostgreSQL. Group members use the **Windows** desktop app and connect to the server over private HTTPS on Tailscale.
+Draftweaver is an invitation-only League of Legends archive and analytics app. Run the server on **Linux** with Docker Compose. Group members use the **Windows** desktop app over HTTPS.
 
 ## Host the group server on Linux
 
-1. Use a Linux host with Docker Engine 24 or later, the Docker Compose plugin 2.20 or later, and a non-root account that can run Docker.
-2. Download and extract the server handoff ZIP on the host. Open `HOST-SETUP.md` inside for checksum verification, Docker startup, the public backup key, and private HTTPS setup. [Download the Linux server handoff](https://github.com/Xoborcim/draftweaver/releases/download/v1.0.0/Draftweaver-v1.0-server-handoff.zip)
-3. Verify the server from another device on the group's Tailscale network, then give the group owner the HTTPS URL. The owner sets up the first admin account and member invitations. [Server operations guide](deploy/group/README.md)
+On the Linux server, point a DNS name at the host and allow inbound **TCP 443**. In the repository root, create `.env` with your actual domain:
 
-The optional prebuilt Docker images are for **x86-64 Linux** when both the deployment user's UID and GID are `1000`. The handoff also includes instructions for building the images on the server. [v1.0.0 release files](https://github.com/Xoborcim/draftweaver/releases/tag/v1.0.0)
+```dotenv
+DRAFTWEAVER_HOST=draftweaver.example.com
+```
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+Compose initializes the database and secrets in Docker volumes and exposes HTTPS on port 443. Open `https://YOUR_DOMAIN/v1/ready` and give the HTTPS URL to the group owner once it reports `ready`. The owner creates the first admin and member invitations. [Compose server operations](docs/COMPOSE.md)
+
+If you prefer to skip the build, download the Compose file and Linux x86-64 image from the server release. [Docker Compose server release](https://github.com/Xoborcim/draftweaver/releases/tag/compose-server-1.0.0)
 
 ## Join the group on Windows
 
-1. Install Python 3.11 or newer and Node.js 22 LTS or newer on Windows 10 or 11. Sign in to the group's Tailscale network.
+1. Install Python 3.11 or newer and Node.js 22 LTS or newer on Windows 10 or 11.
 2. Download and extract the desktop ZIP, then double-click `Install Draftweaver.cmd`. [Download the Windows desktop installer](https://github.com/Xoborcim/draftweaver/releases/download/v1.0.0/Draftweaver-desktop-ed1e94d.zip)
 3. Launch Draftweaver from the desktop shortcut. Enter the HTTPS URL and one-time invitation code from the group owner. The group server handles Riot collection for members. [Member setup guide](docs/GETTING-STARTED.md)
 
