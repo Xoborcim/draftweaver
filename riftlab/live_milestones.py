@@ -23,12 +23,23 @@ CHECKPOINT_WINDOW_S = 5.0     # a checkpoint observation must be recorded within
 PHASES = {"early": (0, 14 * 60), "mid": (14 * 60, 25 * 60)}
 REMAKE_BEFORE_S = 300
 
-# Built-in presets apply only when a role has no saved goal version. They are editable training targets.
-PRESETS = {
+# Default training goals per lane (editable; saved goal versions replace them). Laners farm minions, junglers farm
+# camps (lower counts), supports have no CS goals. ``deathless_before_10_rate`` is the share of games without a death
+# before 10:00 over a training block.
+LANE_TARGETS = {
+    "TOP": {"cs_5": 28, "cs_10": 65, "cs_15": 105, "cs_20": 140, "cs_25": 170, "cs_30": 200,
+            "cs_per_minute": 6.8, "deaths_per_game": 5, "deathless_before_10_rate": 0.5, "mid_deaths_per_10": 2},
+    "JUNGLE": {"cs_5": 22, "cs_10": 50, "cs_15": 85, "cs_20": 115, "cs_25": 140, "cs_30": 165,
+               "cs_per_minute": 5.5, "deaths_per_game": 5, "deathless_before_10_rate": 0.5, "mid_deaths_per_10": 2},
+    "MIDDLE": {"cs_5": 28, "cs_10": 65, "cs_15": 105, "cs_20": 140, "cs_25": 170, "cs_30": 200,
+               "cs_per_minute": 6.8, "deaths_per_game": 5, "deathless_before_10_rate": 0.5, "mid_deaths_per_10": 2},
     "BOTTOM": {"cs_5": 25, "cs_10": 60, "cs_15": 100, "cs_20": 135, "cs_25": 165, "cs_30": 195,
-               "cs_per_minute": 6.5, "deathless_before_10_rate": 1, "deaths_per_game": 6},
-    "UTILITY": {"deathless_before_10_rate": 1, "deaths_per_game": 6},
+               "cs_per_minute": 6.5, "deaths_per_game": 6, "deathless_before_10_rate": 0.45, "mid_deaths_per_10": 2},
+    "UTILITY": {"deaths_per_game": 6, "deathless_before_10_rate": 0.45, "mid_deaths_per_10": 2},
 }
+# Live presets (used only when a lane has no saved goal version): in a single game the deathless goal is all or nothing.
+PRESETS = {role: {**{k: v for k, v in goals.items() if k != "mid_deaths_per_10"}, "deathless_before_10_rate": 1}
+           for role, goals in LANE_TARGETS.items()}
 LABELS = {
     "cs_per_minute": "CS per minute", "deaths_per_game": "Final deaths", "deathless_before_10_rate": "Deathless first 10:00",
     "mid_deaths_per_10": "Mid-game deaths per 10 min", "early_cs_per_minute": "Early-game CS per minute (0–14)",

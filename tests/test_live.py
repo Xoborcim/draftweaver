@@ -362,3 +362,28 @@ def test_desktop_live_gates_and_post_game_report(archive, directory):
         notes = client.post("/live/sessions/" + sessions[0]["id"] + "/notes", json={"body": "Review 7:30 death", "t": 450}).json()
         assert notes[0]["body"] == "Review 7:30 death"
         assert "puuid" not in json.dumps(report).lower()
+
+
+def test_every_lane_has_default_goals_and_old_empty_versions_are_filled(directory):
+    import sqlite3
+    from contextlib import closing
+    from riftlab.coaching import connect_training
+    from riftlab.live_milestones import LANE_TARGETS
+    path = directory / "lanes.sqlite3"
+    with closing(connect_training(path)) as db:
+        latest = {role: json.loads(db.execute("SELECT goals FROM goal_versions WHERE role=? ORDER BY id DESC LIMIT 1",
+                                              (role,)).fetchone()["goals"]) for role in LANE_TARGETS}
+    assert latest == LANE_TARGETS
+    assert latest["JUNGLE"]["cs_10"] < latest["TOP"]["cs_10"] and "cs_10" not in latest["UTILITY"]
+    # An older install saved an empty support version and none for top: both get their lane defaults, once.
+    old = directory / "old.sqlite3"
+    with closing(connect_training(old)) as db:
+        db.execute("DELETE FROM goal_versions WHERE role IN ('TOP','UTILITY')")
+        db.execute("INSERT INTO goal_versions(role,created_ms,goals) VALUES ('UTILITY',1,'{}')")
+        db.commit()
+    for _ in range(2):
+        connect_training(old).close()
+    with closing(sqlite3.connect(old)) as db:
+        counts = dict(db.execute("SELECT role, COUNT(*) FROM goal_versions GROUP BY role").fetchall())
+        support = json.loads(db.execute("SELECT goals FROM goal_versions WHERE role='UTILITY' ORDER BY id DESC").fetchone()[0])
+    assert counts["TOP"] == 1 and counts["UTILITY"] == 2 and support == LANE_TARGETS["UTILITY"]

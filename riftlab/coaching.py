@@ -6,13 +6,11 @@ import sqlite3
 import time
 
 from riftlab.analytics import Filters, attach_timeline, metric, per_minute, phases_summary, rate, read_games
+from riftlab.live_milestones import LANE_TARGETS
 from riftlab.report import eligible, LANES
 
 
-TARGETS = {
-    "cs_5": 25, "cs_10": 60, "cs_15": 100, "cs_20": 135, "cs_25": 165, "cs_30": 195,
-    "cs_per_minute": 6.5, "deaths_per_game": 6, "deathless_before_10_rate": 0.45, "mid_deaths_per_10": 2,
-}
+TARGETS = LANE_TARGETS["BOTTOM"]  # the full set of goal keys
 # Optional targets used by the live milestone engine. They are not part of the default ADC goal version.
 EXTRA_TARGETS = {"early_cs_per_minute", "mid_cs_per_minute"}
 SCHEMA = """
@@ -44,9 +42,14 @@ def connect_training(path: Path):
             now = int(time.time()*1000)
             version = db.execute("INSERT INTO goal_versions(role,created_ms,goals) VALUES (?,?,?)",
                                  ("BOTTOM", now, json.dumps(TARGETS))).lastrowid
-            db.execute("INSERT INTO goal_versions(role,created_ms,goals) VALUES (?,?,?)", ("UTILITY", now, "{}"))
             db.execute("INSERT INTO training_blocks(name,role,version_id,start_ms,queue,target_games) VALUES (?,?,?,?,?,?)",
                        ("Laning consistency", "BOTTOM", version, now, 420, 8))
+        # Every lane gets its default goals once; an empty saved version (older installs) counts as not set.
+        for role, goals in LANE_TARGETS.items():
+            latest = db.execute("SELECT goals FROM goal_versions WHERE role=? ORDER BY id DESC LIMIT 1", (role,)).fetchone()
+            if latest is None or not json.loads(latest["goals"]):
+                db.execute("INSERT INTO goal_versions(role,created_ms,goals) VALUES (?,?,?)",
+                           (role, int(time.time()*1000), json.dumps(goals)))
     return db
 
 
