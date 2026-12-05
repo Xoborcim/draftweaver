@@ -33,10 +33,12 @@ Staging stack (with the synthetic Riot service) on the same Linux Docker host, c
   fixture Riot ID, making it ambiguous from the second run on (fixed, 152ce0d); (2) the kill drill tracked fixture
   accounts in the staging group, so a cross-group check correctly allowed access (fixed: the drill uses its own group,
   ed1e94d).
-* Worker SIGKILL drill: **not completed.** The drill started a 150-match backfill and killed the worker with
-  SIGKILL at 6 imported matches, but its verification phase crashed before reporting, so recovery after SIGKILL is
-  not proven by this drill. Restart recovery is covered by the worker's unit tests (stale-heartbeat requeue) and by
-  the host reboot above. Re-run `riftlab-server kill-drill` on staging when convenient.
+* A subsequent standalone M5 run passed **45 of 45** checks, including opening the shared match from the friend's
+  account. This was a targeted rerun of the synchronization checks.
+* Worker SIGKILL drill: the worker was killed at 6 imported matches. The verification phase crashed because it
+  referenced an incorrect table name. The staging PostgreSQL records show that the same backfill subsequently
+  finished on its second attempt with 8 imported matches. The mock service's original counters were unavailable
+  after restart, so this run establishes retry and progress but leaves the during-crash download count unverified.
 
 ## 4. Real League client validation (2026-12-05)
 
@@ -72,3 +74,8 @@ archive and no Riot key. Nothing left the PC.
 3. First admin; then real Riot collection with the owner's key (two locks).
 4. Track each member's Riot account with their agreement; invitations; backup schedule.
 5. Send members `release/desktop/Draftweaver-desktop-<commit>.zip` and `docs/GETTING-STARTED.md`.
+
+The host handoff ZIP contains the verified server package, its checksum, the public backup key, and private HTTPS
+setup instructions. The local deployment preview reported ready and returned the expected HTTP 400
+`invalid_request` for an empty login with the HTTPS forwarding header. The friend's host is pending installation
+and an HTTPS check from a device on the group's tailnet.
