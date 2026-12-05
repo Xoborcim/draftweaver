@@ -22,6 +22,14 @@ from test_phase1 import NOW, archive, directory
 TOKEN = "t" * 64
 OPEN = []
 
+def seed_live_settings(directory, **values):
+    """Store live settings before a LiveManager opens the store (so its collector thread never starts)."""
+    from riftlab.live_store import LiveStore
+    store = LiveStore(directory / "live.sqlite3")
+    store.update_settings(values)
+    store.close()
+
+
 
 @pytest.fixture(autouse=True)
 def close_stores(directory):
@@ -320,6 +328,8 @@ def test_overlay_settings_validate_and_persist(directory):
 def test_desktop_live_gates_and_post_game_report(archive, directory):
     resolve(archive)
     fake = FakeGame(cs_step=1, cs_per_min=9.0, deaths=(450.0,), end_at=900.0)
+    # Start from every gate closed (the shipped defaults open the live overlay) to walk through each gate in turn.
+    seed_live_settings(directory, collector_enabled=False, post_game_only=True, realtime_overlay=False)
     app = create_desktop_app(archive.settings, TOKEN, directory / "training.sqlite3", state_dir=directory,
                              live_client_factory=lambda: LiveClient(transport=fake.transport(), origin="http://127.0.0.1:1"),
                              live_read_key=None)
@@ -328,7 +338,7 @@ def test_desktop_live_gates_and_post_game_report(archive, directory):
         client.headers["x-riftlab-session"] = TOKEN
         state = client.get("/live/state").json()
         assert state["settings"]["collector_enabled"] is False and state["running"] is False
-        assert state["settings"]["post_game_only"] is True  # real-time display is off by default
+        assert state["settings"]["post_game_only"] is True
         assert client.post("/live/settings", json={"bogus": 1}).status_code == 400
         play(live.service, fake, 0, 320)  # drive the collector deterministically instead of via its thread
         live.store.update_settings({"collector_enabled": True})

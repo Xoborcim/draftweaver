@@ -11,6 +11,14 @@ from riftlab.live_simulator import FakeGame
 from test_live import OPEN, close_stores, play, service, states, tracked  # noqa: F401  (fixture reused)
 from test_phase1 import directory  # noqa: F401
 
+def seed_live_settings(directory, **values):
+    """Store live settings before a LiveManager opens the store (so its collector thread never starts)."""
+    from riftlab.live_store import LiveStore
+    store = LiveStore(directory / "live.sqlite3")
+    store.update_settings(values)
+    store.close()
+
+
 
 # ------------------------------------------------------------------------------------------ precision
 
@@ -120,6 +128,7 @@ def test_restart_resumes_or_closes_depending_on_the_game(directory):
 def test_diagnostics_and_sanitized_export(directory):
     fake = FakeGame(cs_step=1, deaths=(200.0,), end_at=None)
     settings = Settings(database=directory / "missing.sqlite3")
+    seed_live_settings(directory, collector_enabled=False)  # drive the collector by hand, not by its thread
     manager = LiveManager(settings, directory, client_factory=lambda: LiveClient(transport=fake.transport(), origin="http://127.0.0.1:1"))
     try:
         assert manager.store.settings()["collector_enabled"] is False and manager.thread is None
@@ -148,10 +157,8 @@ def test_diagnostics_and_sanitized_export(directory):
         manager.close()
 
 
-def test_all_real_time_features_default_off(directory):
-    assert DEFAULT_SETTINGS["collector_enabled"] is False and DEFAULT_SETTINGS["post_game_only"] is True
-    assert DEFAULT_SETTINGS["realtime_overlay"] is False and DEFAULT_SETTINGS["realtime_milestones"] is False
-    assert DEFAULT_SETTINGS["overlay"]["enabled"] is False
+def test_live_cs_and_deaths_overlay_on_by_default_milestones_opt_in(directory):
     fresh = tracked(LiveStore(directory / "fresh.sqlite3")).settings()
     assert {k: fresh[k] for k in ("collector_enabled", "post_game_only", "realtime_overlay", "realtime_milestones")} == {
-        "collector_enabled": False, "post_game_only": True, "realtime_overlay": False, "realtime_milestones": False}
+        "collector_enabled": True, "post_game_only": False, "realtime_overlay": True, "realtime_milestones": False}
+    assert fresh["overlay"]["enabled"] is True and fresh["overlay"]["layout"] == "minimal"

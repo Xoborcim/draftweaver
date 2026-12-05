@@ -44,12 +44,14 @@ STATES = ("idle", "connecting", "active", "disconnected", "ending", "awaiting_re
 MAX_SAMPLES = 12_000   # ~3.3 h at one sample per second
 MAX_EVENTS = 3_000
 DEFAULT_SETTINGS = {
-    "collector_enabled": False,          # development gate: no polling of the game until explicitly enabled
-    "realtime_overlay": False,           # compliance gate: in-game display of live personal statistics
-    "realtime_milestones": False,        # compliance gate: in-game milestone notifications and target comparisons
-    "post_game_only": True,              # collect silently, show results after the game
+    # Your own live CS, CS/min and deaths in the overlay are on by default, as in other League companion apps; the
+    # collector only reads the game's local Live Client Data API. Milestones and target comparisons stay opt-in.
+    "collector_enabled": True,           # read the local Live Client Data API while a game runs
+    "realtime_overlay": True,            # in-game display of your own live statistics
+    "realtime_milestones": False,        # in-game milestone notifications and target comparisons (opt-in)
+    "post_game_only": False,             # True: collect silently, show results only after the game
     "default_role": "",                  # role used when the game does not report an assigned position
-    "overlay": {"enabled": False, "layout": "minimal", "opacity": 0.9, "scale": 1.0, "click_through": True,
+    "overlay": {"enabled": True, "layout": "minimal", "opacity": 0.9, "scale": 1.0, "click_through": True,
                 "locked": True, "hotkey": "CommandOrControl+Shift+O", "auto_hide": True, "anchor": None,
                 "saved_layouts": {}},
 }

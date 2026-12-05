@@ -19,8 +19,8 @@ from riftlab.live_session import LiveService
 from riftlab.live_store import LiveStore
 
 GATE_TEXT = {
-    "collector_enabled": "Development gate: RiftLab reads the local Live Client Data API while a game is running.",
-    "realtime_overlay": "Compliance gate: show your own live CS, CS/min and K/D/A in the overlay during a game.",
+    "collector_enabled": "Reads the local Live Client Data API while a game is running (on this PC only).",
+    "realtime_overlay": "Show your own live CS, CS/min and deaths in the overlay during a game.",
     "realtime_milestones": "Compliance gate: show predetermined training milestones and achievements during a game.",
 }
 
