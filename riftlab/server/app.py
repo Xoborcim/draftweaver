@@ -40,7 +40,9 @@ def create_server_app(config, database: Database | None = None, *, pepper: str |
     app.state.auth = AuthService(database, digester, hasher or Hasher(config.hash_concurrency), limiter,
                                  access_ttl=config.access_ttl_seconds, refresh_ttl_days=config.refresh_ttl_days,
                                  family_ttl_days=config.family_ttl_days)
-    app.state.groups = GroupService(database, digester)
+    from riftlab.server.sync import riot_api
+    app.state.groups = GroupService(database, digester,
+                                    lookups_active=lambda: riot_api.collection_mode(config, database) in ("live", "mock"))
     app.state.analytics = ProtectedAnalytics(database, limiter, concurrency=config.analytics_concurrency)
     from riftlab.server.sync.service import SyncService
     app.state.sync = SyncService(database, config, limiter)

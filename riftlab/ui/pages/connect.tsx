@@ -283,15 +283,15 @@ function ClaimsPanel({ connection: c, toast }: { connection: Connection; toast(m
       <input placeholder="Your Riot ID (Name#TAG)" value={riotId} onChange={e => setRiotId(e.target.value)} maxLength={40} data-testid="link-riot-id" />
       <select aria-label="Server" value={platform} onChange={e => setPlatform(e.target.value)} data-testid="link-platform">{PLATFORMS.map(p => <option key={p} value={p}>{p.toUpperCase()}</option>)}</select>
       <button type="submit" disabled={busy || !/^[^#]{3,}#[^#]{2,}$/.test(riotId.trim())} data-testid="link-submit">Link my account</button></form>}
-    <p className="fine">Link your own League account by Riot ID. If your group does not track it yet, the server looks it up the next
-      time the operator resolves requests; your matches appear once it is tracked.</p>
+    <p className="fine">Link your own League account by Riot ID. If your group does not track it yet, the server looks it up with Riot
+      within a few seconds (refresh to see it); your matches appear once it is tracked and an administrator approves it.</p>
     <RemoteBlock state={mine} label="Loading your accounts…">{data => {
       const rows = (data.accounts ?? []).filter((r: Row) => r.status !== "ended");
       return rows.length ? <DataTable dense rows={rows} columns={[
         { key: "riot_id", label: "Account", render: r => <>{r.riot_id}{r.main && <span className="badge gold">Main</span>}</>, sort: r => r.riot_id },
         { key: "group", label: "Group", render: r => c.groups.find(g => g.id === r.group)?.name ?? r.group },
         { key: "status", label: "Ownership", render: r => <><span className={cls("badge", r.status === "verified" ? "green" : "soft")} data-testid="ownership">{ownership(r.status, r.verification)}</span>
-          {r.account_status === "requested" && <span className="badge gold" data-testid="link-pending" title="The server has not looked up this Riot ID yet.">Waiting for lookup</span>}</> },
+          {r.account_status === "requested" && <span className="badge gold" data-testid="link-pending" title="The server has not looked up this Riot ID yet. Refresh in a few seconds; if it stays, check the Riot ID or ask the server operator whether Riot collection is on.">Waiting for lookup</span>}</> },
         { key: "actions", label: "", render: r => <span className="row-actions tight">
           {!r.main && <button className="ghost small" disabled={busy} onClick={() => act(() => remote("PUT", `/v1/me/accounts/${r.id}/main`), "Main account set.")}>Set as main</button>}
           <button className="ghost small" disabled={busy} onClick={() => act(() => remote("DELETE", `/v1/me/accounts/${r.id}`), "Claim ended.")}>End claim</button></span> },

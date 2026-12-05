@@ -66,8 +66,9 @@ Details, troubleshooting and day-to-day commands: `deploy/group/README.md` in th
    `$C --profile tools run --rm tools "riftlab-server sync activate-live --yes --approved-by <you>"`.
    Stop at any time: `riftlab-server sync deactivate-live`.
 4. **Members' Riot accounts**: each member links their own under Account › My League accounts (or you enter
-   `Name#TAG` in Draftweaver › Administration › Tracked League accounts, with the member's agreement). Either way it
-   waits as *requested* until resolved on the server:
+   `Name#TAG` in Draftweaver › Administration › Tracked League accounts, with the member's agreement). While live
+   collection is on, the worker looks it up with Riot within seconds. One linked while collection was off stays
+   *requested* until linked again or resolved by hand:
    `$C --profile tools run --rm tools "riftlab-server sync resolve-request --group <group id> --riot-id 'Name#TAG'"`
    (`riftlab-server auth users` shows the group id as `public_id`). Then approve the member's ownership claim under
    Administration › Ownership claims. A group with no tracked account yet is normal: Administration works from the

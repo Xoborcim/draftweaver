@@ -23,8 +23,8 @@ match data from the group server over HTTPS. You do not need a Riot API key.
 3. Choose **I have an invitation**, then enter the code, a username, a display name and a password.
    The code works once. Your password is never stored on the PC; the sign-in is kept encrypted with Windows.
 4. Open **Account › My League accounts**, type your Riot ID (`Name#TAG`), pick your server and choose
-   **Link my account**. If the group does not track it yet it shows *Waiting for lookup* until the server operator
-   resolves it; then your administrator approves it. (If it is already in the list, you can claim it instead.)
+   **Link my account**. If the group does not track it yet it shows *Waiting for lookup* for a few seconds while
+   the server looks it up with Riot; then your administrator approves it. (If it is already in the list, you can claim it instead.)
    Your games appear after the next synchronisation.
 
 ## Everyday use

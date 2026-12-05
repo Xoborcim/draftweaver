@@ -98,8 +98,17 @@ class Access:
 
 
 class GroupService:
-    def __init__(self, database, digester: Digester):
+    def __init__(self, database, digester: Digester, *, lookups_active=lambda: False):
         self.database, self.digester = database, digester
+        self.lookups_active = lookups_active  # True while Riot collection runs: requested Riot IDs are looked up at once
+
+    def _queue_lookup(self, connection, group_id, account_id):
+        """Queue the worker's Riot ID lookup for a requested account (once; a repeat is deduplicated)."""
+        if not self.lookups_active():
+            return False
+        self.database.enqueue(connection, "resolve_account", {"group_id": group_id, "account_id": account_id},
+                              priority=2, dedupe_key=f"resolve:{account_id}")
+        return True
 
     def _admin(self, access: Access, group_ref, action) -> GroupGrant:
         """Admin check before any work; a refusal is audited in its own transaction so it is never rolled back."""
@@ -336,7 +345,8 @@ class GroupService:
         return result
 
     def request_account(self, access: Access, group_ref, riot_id, region, platform, client: Client):
-        """A group admin asks the operator to track a Riot ID. Holds no data and no PUUID until approved."""
+        """A group admin asks to track a Riot ID. Holds no data and no PUUID until the worker looks it up (queued at
+        once while Riot collection runs; otherwise when the operator runs ``sync resolve-request``)."""
         riot_id = clean_label(riot_id, field="Riot ID", maximum=40)
         if "#" not in riot_id:
             raise invalid_request("Riot IDs have the form name#tag.")
@@ -357,7 +367,9 @@ class GroupService:
                                                  created_at=now, updated_at=now))
             audit.record(connection, "account.requested", actor=access.principal.user_id, group=grant.id,
                          target_kind="account", target_ref=ref, client_ref=client.ref)
-        return {"id": ref, "riot_id": riot_id, "region": region, "platform": platform, "status": "requested"}
+            lookup = self._queue_lookup(connection, grant.id, account_id)
+        return {"id": ref, "riot_id": riot_id, "region": region, "platform": platform, "status": "requested",
+                "lookup": "queued" if lookup else "waiting"}
 
     def untrack_account(self, access: Access, group_ref, account_ref, client: Client):
         a, ga = schema.league_accounts, schema.group_league_accounts
@@ -473,8 +485,9 @@ class GroupService:
         """A member ties their own League account to themselves by Riot ID, without waiting for an administrator.
 
         If the group already tracks that Riot ID, this is a normal claim. Otherwise it files the same pending request
-        an administrator would (no PUUID, no data) with the member's claim on it; the operator's usual resolution step
-        (worker Account-V1 lookup or ``approve-request``) then tracks it and the claim follows. Either way the link is
+        an administrator would (no PUUID, no data) with the member's claim on it. While Riot collection runs, the
+        worker's Account-V1 lookup is queued at once (linking again re-queues a stuck one); the account is then
+        tracked and the claim follows. Either way the link is
         a claim: an administrator's approval is still what marks it as owned (never Riot verification)."""
         riot_id = clean_label(riot_id, field="Riot ID", maximum=40)
         name, _, tag = riot_id.partition("#")
@@ -510,6 +523,8 @@ class GroupService:
                 status = "requested"
             else:
                 account_id, ref, status = match.id, match.public_id, match.status
+            if status == "requested":
+                self._queue_lookup(connection, grant.id, account_id)
             existing = connection.execute(select(links.c.public_id, links.c.status).where(
                 links.c.account_id == account_id, links.c.user_id == me, links.c.status != "ended")).first()
             if existing is not None:

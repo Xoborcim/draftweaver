@@ -889,6 +889,22 @@ def test_self_linked_request_keeps_the_claim_when_the_worker_resolves_it(sync):
     assert claim["account"] == target and claim["account_status"] == "tracked" and claim["status"] == "claimed"
 
 
+def test_linking_a_riot_id_looks_it_up_automatically_while_collection_runs(sync):
+    name, puuid = fixtures.FRIENDS[1]
+    with sync.database.read() as connection:
+        known = connection.execute(select(schema.league_accounts.c.public_id).where(
+            schema.league_accounts.c.puuid == puuid)).scalar()
+    sync.call("DELETE", f"/v1/groups/{sync.group}/accounts/{known}")
+    body = {"group": sync.group, "riot_id": f"{name}#TEST", "region": "americas", "platform": "na1"}
+    linked = sync.call("POST", "/v1/me/accounts/link", json=body).json()
+    assert linked["account_status"] == "requested"
+    assert sync.call("POST", "/v1/me/accounts/link", json=body).status_code == 201  # linking again: no second job
+    assert len([j for j in sync.jobs(kind="resolve_account") if j["state"] == "queued"]) == 1
+    sync.drain()                                          # no operator command: the worker resolves it on its own
+    claim = next(c for c in sync.call("GET", "/v1/me/accounts").json()["accounts"] if c["id"] == linked["id"])
+    assert claim["account_status"] == "tracked" and claim["status"] == "claimed"
+
+
 def test_unknown_riot_id_fails_clearly_and_leaves_the_request_pending(sync):
     row = _request(sync, "Nobody Here#NOPE")
     _resolve(sync, row)

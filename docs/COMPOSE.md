@@ -76,14 +76,16 @@ Stop collection with `docker compose run --rm tools sync deactivate-live`.
 
 A new group starts with no tracked League account; the administrator's role and the Administration screens work
 from the start. Members link their own Riot ID under Account › My League accounts (an administrator can also enter
-one under Administration › Tracked League accounts). Each waits as *requested* until the worker looks it up, which
-needs live collection:
+one under Administration › Tracked League accounts). While live collection is on, the worker looks
+each one up with Riot within seconds. One linked while collection was off waits as *requested*; the member can link it
+again, or you queue the lookup by hand:
 
 ```sh
 docker compose run --rm tools sync resolve-request --group GROUP_ID --riot-id 'Name#TAG'
 ```
 
-`docker compose run --rm tools auth users` shows the group id. Then approve the member's claim under Administration ›
+`docker compose run --rm tools auth users` shows the group id. A lookup that fails (for example a misspelled Riot ID)
+shows as a failed `resolve_account` job in `docker compose run --rm tools jobs list`. Then approve the member's claim under Administration ›
 Ownership claims; approval is the administrator's word, never a Riot verification.
 
 ## Updates and data
