@@ -1,15 +1,17 @@
 """Worker crash drill (staging only, synthetic data): kill the worker with SIGKILL in the middle of a backfill and
 prove that synchronization recovers by itself without losing or duplicating work.
 
-Two phases in the staging tools container, with the kill done by the host in between::
+Run on a fresh staging database with ``STAGING_MOCK_MATCHES=300`` in staging.env (the synthetic owner then has a
+backfill long enough to be killed mid-run). Two phases in the staging tools container, with the kill done by the host
+in between::
 
-    riftlab-server kill-drill start                 # starts a 150-match backfill, waits until it is importing
+    riftlab-server kill-drill start                 # starts a 150-match backfill, waits until 5 new matches are in
     docker kill -s KILL <worker>; docker compose up -d worker
     riftlab-server kill-drill finish --account <id> --before <n> --since <timestamp>
 
 ``finish`` waits for the backfill to complete and checks: the interrupted job was recovered (not left ``running``),
-no sync job failed, the backfill continued past where it was killed, nothing was downloaded twice from the mock Riot
-service, and the API stayed ready. Riot is never contacted (collection mode ``mock``).
+no sync job failed, the backfill continued past where it was killed, at most the interrupted download was fetched
+again, nothing was stored twice, and the API stayed ready. Riot is never contacted (collection mode ``mock``).
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from __future__ import annotations
 import time
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from riftlab.server.auth import operator
 from riftlab.server.auth.passwords import Hasher
@@ -69,18 +71,26 @@ def start(database, base_url, mock_url="http://mock-riot:8099", *, timeout=300):
     admin, _ = _admin(c, database, Hasher(1))
     # Its own group: tracking fixture friends in the staging group would change the M4 checks.
     group = operator.create_group(database, name=f"Kill drill {c.run}", admin_username=STAGING_ADMIN)["group"]
-    account = _accounts(database, group)[2]
+    account = _accounts(database, group)[0]  # the synthetic owner plays in every mock match: the longest backfill
     base = f"/v1/groups/{group}/accounts/{account}/sync"
+    # Backfill depth is cumulative per account: ask for BACKFILL more than earlier runs already reached.
+    with database.read() as connection:
+        offset = connection.execute(select(schema.sync_accounts.c.backfill_offset)
+                                    .select_from(schema.sync_accounts.join(schema.league_accounts,
+                                                 schema.sync_accounts.c.account_id == schema.league_accounts.c.id))
+                                    .where(schema.league_accounts.c.public_id == account)).scalar() or 0
+    depth = offset + BACKFILL
     c.call("PATCH", base + "/settings", admin,
-           json={"enabled": True, "periodic": False, "backfill_max_matches": 200}).raise_for_status()
+           json={"enabled": True, "periodic": False, "backfill_max_matches": depth}).raise_for_status()
+    initial = _progress(database, account).get("backfill_imported") or 0
     started = utcnow()
-    response = c.call("POST", base + "/backfill", admin, json={"matches": BACKFILL})
+    response = c.call("POST", base + "/backfill", admin, json={"matches": depth})
     response.raise_for_status()
     deadline = time.monotonic() + timeout
     while True:
         progress = _progress(database, account)
         job = _backfill_job(database, account, started)
-        importing = (progress.get("backfill_imported") or 0) >= 5 and job and job["state"] == "running"
+        importing = (progress.get("backfill_imported") or 0) >= initial + 5 and job and job["state"] == "running"
         if importing or not job or job["state"] not in ("queued", "running") or time.monotonic() >= deadline:
             break
         time.sleep(0.2)
@@ -108,12 +118,26 @@ def finish(database, base_url, account, before, since, mock_url="http://mock-rio
             progress)
     c.check("backfill continued past the point of the kill", (progress.get("backfill_imported") or 0) > before,
             f"{before} -> {progress.get('backfill_imported')}")
-    c.check("the interrupted backfill job was recovered and retried",
-            backfill and backfill["state"] == "done" and backfill["attempts"] >= 2, backfill)
+    # The backfill runs as a chain of jobs (backfill pages, timelines, derivation); whichever one the kill
+    # interrupted is retried (attempts >= 2) and finishes.
+    retried = [j for j in jobs if j["attempts"] >= 2]
+    c.check("the interrupted synchronization job was recovered and retried",
+            bool(retried) and all(j["state"] == "done" for j in retried),
+            [(j["kind"], j["state"], j["attempts"]) for j in retried] or "no retried job")
     c.check("no synchronization job failed", not any(j["state"] == "failed" for j in jobs),
             [(j["kind"], j["error"]) for j in jobs if j["state"] == "failed"][:5])
-    c.check("mock observed match downloads and none was served twice",
-            stats.get("requests", {}).get("detail", 0) > 0 and stats.get("max_served_per_resource", 99) == 1, stats)
+    # The download in flight at the kill was never stored, so the retry may fetch that one resource again; nothing
+    # else is fetched twice and nothing is stored twice.
+    c.check("mock observed match downloads; at most the interrupted one was fetched again",
+            stats.get("requests", {}).get("detail", 0) > 0 and stats.get("max_served_per_resource", 99) <= 2, stats)
+    p = schema.participants
+    with database.read() as connection:
+        duplicates = connection.execute(select(func.count()).select_from(
+            select(p.c.match_id, p.c.puuid).group_by(p.c.match_id, p.c.puuid).having(func.count() > 1).subquery())).scalar()
+        incomplete = connection.execute(select(func.count()).select_from(
+            select(p.c.match_id).group_by(p.c.match_id).having(func.count() != 10).subquery())).scalar()
+    c.check("nothing stored twice and every stored match complete", duplicates == 0 and incomplete == 0,
+            {"duplicate_participants": duplicates, "incomplete_matches": incomplete})
     c.check("API ready after the drill", c.call("GET", "/v1/ready").status_code == 200)
     return {"ok": all(r["ok"] for r in c.results), "passed": sum(r["ok"] for r in c.results), "total": len(c.results),
             "results": c.results, "progress": progress, "jobs": len(jobs)}
