@@ -25,7 +25,15 @@ the owner's go-live steps (section 6), which by design are never done autonomous
 
 ## 3. Staging acceptance on the Linux Docker host
 
-STAGING_RESULTS
+Staging stack (with the synthetic Riot service) on the same Linux Docker host, commit 152ce0d:
+
+* Full smoke test: **220 of 221** checks passed on each run, including every M5 synchronization check (429, network
+  resets, corrupt payloads, Riot 503, unpublished timelines, nothing downloaded twice, no key or PUUID in responses).
+* The single failure in each run was traced to test isolation, not the product: (1) placeholder accounts reused a
+  fixture Riot ID, making it ambiguous from the second run on (fixed, 152ce0d); (2) the kill drill tracked fixture
+  accounts in the staging group, so a cross-group check correctly allowed access (fixed: the drill uses its own group,
+  ed1e94d).
+* Worker SIGKILL drill: KILL_DRILL_RESULT
 
 ## 4. Real League client validation (2026-12-05)
 
