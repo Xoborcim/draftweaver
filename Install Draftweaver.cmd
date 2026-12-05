@@ -25,6 +25,6 @@ if not defined DRAFTWEAVER_NO_SHORTCUT powershell -NoProfile -Command "$s=(New-O
 echo.
 echo  Done. Start Draftweaver from the "Draftweaver" shortcut on your desktop.
 echo  On first start, enter the server address you were given and choose "I have an invitation".
-echo  Tailscale must be running and signed in to your group's network.
+echo  The server address starts with https:// (ask your administrator if unsure).
 echo.
 pause
