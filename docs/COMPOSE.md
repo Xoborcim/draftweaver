@@ -1,25 +1,29 @@
 # Host Draftweaver with Docker Compose
 
-Use Docker Engine and the Compose plugin on Linux. From the clone, configure `DRAFTWEAVER_HOST` in the root `.env` file
-and run `docker compose up -d --build`. If you already have the matching `draftweaver-server:1.0-compose` image loaded,
-use `docker compose up -d --no-build`.
+Use Docker Engine and the Compose plugin on Linux. The external Docker network `core-services` must exist, and
+the Nginx container must be connected to it. Find Nginx's address on that network, replacing `nginx` with its actual
+container name:
 
-Point the DNS name at the server and make TCP 443 reachable. Compose runs Caddy to issue and renew the certificate.
-The application, PostgreSQL, and Docker-managed secrets stay behind that HTTPS listener. App user and group ID
-`10001` apply inside the containers. The deployment creates no Linux users or groups on the host.
-[Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https)
+```sh
+docker inspect --format '{{(index .NetworkSettings.Networks "core-services").IPAddress}}' nginx
+```
 
-An empty Linux test deployment used about **175 MiB of RAM total** across PostgreSQL, the API, the worker, and HTTPS
-after a successful sign-in. The 2.5 GB figure in the older deployment guide was host headroom for higher-load tasks.
-Image builds, imports, and backups can use more than idle operation.
+Set `DRAFTWEAVER_PROXY_IP` to that address in the root `.env` file. Give Nginx a stable IP on `core-services`, or
+update `.env` and recreate the API if Nginx's IP changes. The existing Nginx HTTPS site should use
+`http://riftlab:8443` as its upstream and forward the actual request scheme as `X-Forwarded-Proto`. For client
+IP rate limits, Nginx should replace any client-supplied `X-Forwarded-For` value with the verified client address.
 
-Open `https://YOUR_DOMAIN/v1/ready` from another device and check for `"status":"ready"`. If HTTPS fails, verify public
-DNS and port forwarding, then run `docker compose logs --tail=100 https`. Check the app with `docker compose ps -a`
-and `docker compose logs --tail=100 api worker postgres`. An exit code of zero is expected for `init` and `migrate`.
+From the clone, run `docker compose up -d --build`. If you already loaded the matching
+`draftweaver-server:1.0-compose` image, run `docker compose up -d --no-build`. If you started the previous Compose
+file under this project, add `--remove-orphans` on the first run to remove its old bundled proxy container.
 
-If the default proxy subnet overlaps an existing Docker network, set `DRAFTWEAVER_PROXY_SUBNET`,
-`DRAFTWEAVER_PROXY_DYNAMIC_RANGE`, and `DRAFTWEAVER_PROXY_IP` in `.env`. Put the HTTPS proxy IP inside the subnet
-and outside the dynamic range.
+Only the API joins `core-services`. Compose publishes no host ports, and the database stays on the private project
+network. App user and group ID `10001` apply inside the containers.
+
+Open `/v1/ready` through the existing Nginx HTTPS URL and check for `"status":"ready"`. Test sign-in as well, since
+readiness can succeed even if Nginx's forwarded scheme or trusted IP is wrong. Check the app with
+`docker compose ps -a` and `docker compose logs --tail=100 api worker postgres`. An exit code of zero is expected for
+`init` and `migrate`.
 
 ## First admin and backups
 

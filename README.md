@@ -4,10 +4,10 @@ Draftweaver is an invitation-only League of Legends archive and analytics app. R
 
 ## Host the group server on Linux
 
-On the Linux server, point a DNS name at the host and allow inbound **TCP 443**. In the repository root, create `.env` with your actual domain:
+The API runs as `riftlab` on the existing Docker network `core-services`. The host's Nginx can reach it at `http://riftlab:8443`. Put Nginx's IP address on that network in the repository's `.env` file:
 
 ```dotenv
-DRAFTWEAVER_HOST=draftweaver.example.com
+DRAFTWEAVER_PROXY_IP=172.20.0.10
 ```
 
 ```sh
@@ -15,9 +15,9 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Compose initializes the database and secrets in Docker volumes and exposes HTTPS on port 443. Open `https://YOUR_DOMAIN/v1/ready` and give the HTTPS URL to the group owner once it reports `ready`. The owner creates the first admin and member invitations. [Compose server operations](docs/COMPOSE.md)
+Compose initializes the database and secrets in Docker volumes. Nginx handles the existing HTTPS listener. Check `/v1/ready` through Nginx and give the HTTPS URL to the group owner once it reports `ready`. [Compose server operations](docs/COMPOSE.md)
 
-If you prefer to skip the build, download the Compose file and Linux x86-64 image from the server release. [Docker Compose server release](https://github.com/Xoborcim/draftweaver/releases/tag/compose-server-1.0.0)
+If you prefer to skip the build, download the Compose file and Linux x86-64 image from the server release. [Docker Compose server release](https://github.com/Xoborcim/draftweaver/releases/tag/compose-server-1.0.1)
 
 ## Join the group on Windows
 

@@ -61,15 +61,16 @@ services:
 
   api:
     <<: *app
+    container_name: riftlab
     command: [api]
     mem_limit: 512m
     environment:
       <<: *app-env
       RIFTLAB_REQUIRE_HTTPS: "1"
-      RIFTLAB_TRUSTED_PROXIES: ${DRAFTWEAVER_PROXY_IP:-172.31.249.2}
+      RIFTLAB_TRUSTED_PROXIES: ${DRAFTWEAVER_PROXY_IP:?Set DRAFTWEAVER_PROXY_IP to the Nginx address on core-services}
     volumes:
       - api-secrets:/run/secrets:ro
-    networks: [data, edge]
+    networks: [data, core-services]
     depends_on:
       migrate: {condition: service_completed_successfully}
 
@@ -99,29 +100,6 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
 
-  https:
-    image: caddy:2
-    restart: unless-stopped
-    mem_limit: 128m
-    command:
-      - caddy
-      - reverse-proxy
-      - --from
-      - https://${DRAFTWEAVER_HOST:?Set DRAFTWEAVER_HOST to your DNS name}
-      - --to
-      - api:8443
-      - --disable-redirects
-    ports:
-      - "443:443"
-    volumes:
-      - certificates:/data
-      - caddy-config:/config
-    networks:
-      edge:
-        ipv4_address: ${DRAFTWEAVER_PROXY_IP:-172.31.249.2}
-    depends_on:
-      api: {condition: service_healthy}
-
   tools:
     <<: *app
     profiles: [tools]
@@ -143,12 +121,9 @@ services:
 networks:
   data:
     internal: true
-  edge:
-    ipam:
-      config:
-        - subnet: ${DRAFTWEAVER_PROXY_SUBNET:-172.31.249.0/24}
-          # Keep Docker's dynamic addresses away from the trusted HTTPS endpoint.
-          ip_range: ${DRAFTWEAVER_PROXY_DYNAMIC_RANGE:-172.31.249.128/25}
+  core-services:
+    name: core-services
+    external: true
   egress: {}
 
 volumes:
@@ -159,5 +134,3 @@ volumes:
   workerdata: {}
   group-config: {}
   backups: {}
-  certificates: {}
-  caddy-config: {}
